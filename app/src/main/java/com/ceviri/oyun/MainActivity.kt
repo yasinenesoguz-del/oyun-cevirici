@@ -652,7 +652,7 @@ class MainActivity : AppCompatActivity() {
             "NO_MODEL" -> "🌐 ÇEVRİMİÇİ MOTORA GEÇ VE DEVAM ET"
             "LOW_SPACE" -> "🧹 ARTIKLARI TEMİZLE, HARİCİ DİSKE TAŞI VE DENE"
             "NET_ERR" -> "🔄 ÖNBELLEKTEN DEVAM ET VE TEKRAR DENE"
-            "SIGN_ERR" -> "🔏 SERTİFİKAYI YENİLE VE TEKRAR İMZALA"
+            "SIGN_ERR" -> "🔏 64-BİT V2 İLE YENİDEN İMZALA"
             else -> "🔧 OTOMATİK ONAR VE TEKRAR DENE"
         }
         errorSolverCard.visibility = View.VISIBLE
@@ -661,6 +661,29 @@ class MainActivity : AppCompatActivity() {
     private fun runAutoFixAndRetry() {
         errorSolverCard.visibility = View.GONE
         appendLog("[ONARIM] Otomatik hata çözücü başlatıldı (Kod: $lastErrorCode)...")
+
+        if (lastErrorCode == "SIGN_ERR") {
+            val rawOut = File(getBestTempDir(), "translated_unsigned.apk")
+            if (rawOut.exists()) {
+                val safeName = gameNameText.text.toString().replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24).ifBlank { "Oyun" }
+                val finalApk = File(getExternalFilesDir(null), "${safeName}_TR_${System.currentTimeMillis()}.apk")
+                thread {
+                    try {
+                        signApkFile(rawOut, finalApk)
+                        rawOut.delete()
+                        lastBuiltApkFile = finalApk
+                        runOnUiThread {
+                            updateProgress(100, "64-bit V2 imzalama tamamlandı!", "Ne Yapılıyor: ${finalApk.name} kuruluma hazır.")
+                            btnInstallApk.visibility = View.VISIBLE
+                            refreshReadyApksList()
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread { showErrorSolver("SIGN_ERR", "İmzalama Tekrar Başarısız", e.message ?: "") }
+                    }
+                }
+                return
+            }
+        }
 
         File(cacheDir, "work_dir").deleteRecursively()
         File(cacheDir, "translated_unsigned.apk").delete()
@@ -679,27 +702,6 @@ class MainActivity : AppCompatActivity() {
             }
             "NET_ERR" -> {
                 appendLog("[ONARIM] SQLite çeviri önbelleği korundu; kalınan satırdan devam ediliyor.")
-            }
-            "SIGN_ERR" -> {
-                val rawOut = File(getBestTempDir(), "translated_unsigned.apk")
-                if (rawOut.exists()) {
-                    val safeName = gameNameText.text.toString().replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24).ifBlank { "Oyun" }
-                    val finalApk = File(getExternalFilesDir(null), "${safeName}_TR_${System.currentTimeMillis()}.apk")
-                    thread {
-                        try {
-                            signApkFile(rawOut, finalApk)
-                            lastBuiltApkFile = finalApk
-                            runOnUiThread {
-                                updateProgress(100, "İmzalama onarıldı ve tamamlandı!", "Ne Yapılıyor: ${finalApk.name} kuruluma hazır.")
-                                btnInstallApk.visibility = View.VISIBLE
-                                refreshReadyApksList()
-                            }
-                        } catch (e: Exception) {
-                            runOnUiThread { showErrorSolver("SIGN_ERR", "İmzalama Tekrar Başarısız", e.message ?: "") }
-                        }
-                    }
-                    return
-                }
             }
         }
 
@@ -825,7 +827,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         shizukuDescText = TextView(this).apply {
-            text = "Android/data korumalı klasör erişimi için şalteri sağa kaydırın."
+            text = "Dev APK kurulumu ve Android/data erişimi için şalteri sağa kaydırın."
             textSize = 12f
             setPadding(0, 4, 0, 0)
         }
@@ -1216,7 +1218,7 @@ class MainActivity : AppCompatActivity() {
             modelsListContainer.addView(card)
         }
     }
-       private fun makeRoundedCard(fillHex: String, strokeHex: String, radiusDp: Float = 22f): GradientDrawable {
+        private fun makeRoundedCard(fillHex: String, strokeHex: String, radiusDp: Float = 22f): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radiusDp
@@ -1396,7 +1398,7 @@ class MainActivity : AppCompatActivity() {
                     progressCallback
                 ).toString()
 
-                updateProgress(88, "APK dijital olarak imzalanıyor...", "Ne Yapılıyor: Android v1 + v2 güvenlik sertifikası APK paketine yazılıyor.")
+                updateProgress(88, "APK dijital olarak imzalanıyor...", "Ne Yapılıyor: 64-bit güvenlik sertifikası APK paketine yazılıyor.")
                 appendLog("[İMZA] $summary — APK imzalanıyor...")
 
                 signApkFile(rawOutput, finalSignedApk)
@@ -1433,6 +1435,26 @@ class MainActivity : AppCompatActivity() {
 
     private fun installSpecificApk(apk: File) {
         try {
+            if (shizukuEnabledByUser && Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                AlertDialog.Builder(this)
+                    .setTitle("APK Kurulum Yöntemi")
+                    .setMessage("${apk.name} (${apk.length() / (1024 * 1024)} MB)\n\nNasıl kurmak istersiniz?")
+                    .setPositiveButton("Shizuku ile Kur (Önerilen)") { _, _ ->
+                        installViaShizukuStream(apk)
+                    }
+                    .setNegativeButton("Android Yükleyici") { _, _ ->
+                        launchStandardPackageInstaller(apk)
+                    }
+                    .show()
+                return
+            }
+        } catch (_: Exception) { }
+
+        launchStandardPackageInstaller(apk)
+    }
+
+    private fun launchStandardPackageInstaller(apk: File) {
+        try {
             val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 FileProvider.getUriForFile(this, "$packageName.fileprovider", apk)
             } else {
@@ -1460,8 +1482,66 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun installViaShizukuStream(apk: File) {
+        updateProgress(95, "Shizuku üzerinden paket kuruluyor...", "Ne Yapılıyor: ${apk.name} sistem paket yöneticisine aktarılıyor...")
+        appendLog("[SHIZUKU] Kurulum başlatıldı: ${apk.absolutePath}")
+        thread {
+            try {
+                val size = apk.length()
+                val createProc = Shizuku.newProcess(arrayOf("pm", "install-create", "-S", size.toString()), null, null)
+                val createOut = createProc.inputStream.bufferedReader().readText()
+                createProc.waitFor()
+
+                val sessionId = Regex("\\[(\\d+)]").find(createOut)?.groupValues?.get(1)
+                    ?: throw IllegalStateException("Kurulum oturumu açılamadı: $createOut")
+
+                val writeProc = Shizuku.newProcess(
+                    arrayOf("pm", "install-write", "-S", size.toString(), sessionId, "base.apk", "-"),
+                    null,
+                    null
+                )
+                apk.inputStream().use { input ->
+                    writeProc.outputStream.use { out ->
+                        input.copyTo(out, 1024 * 1024)
+                    }
+                }
+                writeProc.waitFor()
+
+                val commitProc = Shizuku.newProcess(arrayOf("pm", "install-commit", sessionId), null, null)
+                val commitOut = commitProc.inputStream.bufferedReader().readText()
+                val commitErr = commitProc.errorStream.bufferedReader().readText()
+                val exitCode = commitProc.waitFor()
+
+                runOnUiThread {
+                    if (exitCode == 0 && commitOut.contains("Success", ignoreCase = true)) {
+                        updateProgress(100, "Oyun başarıyla kuruldu!", "Ne Yapılıyor: ${apk.name} cihazınıza yüklendi.")
+                        appendLog("[BAŞARILI] Shizuku kurulumu tamamlandı: $commitOut")
+                        Toast.makeText(this, "Oyun başarıyla kuruldu!", Toast.LENGTH_LONG).show()
+                    } else {
+                        appendLog("[UYARI] Shizuku çıktısı: $commitOut $commitErr — Standart yükleyici açılıyor...")
+                        launchStandardPackageInstaller(apk)
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    appendLog("[UYARI] Shizuku kurulumu yönlendirildi (${e.message}), standart yükleyici açılıyor...")
+                    launchStandardPackageInstaller(apk)
+                }
+            }
+        }
+    }
+
     private fun signApkFile(inputApk: File, outputApk: File) {
+        val twoGbLimit = 2_000_000_000L
         try {
+            if (inputApk.length() >= twoGbLimit) {
+                appendLog("[İMZA] Büyük APK (${inputApk.length() / (1024 * 1024)} MB) algılandı — 64-bit Sınırsız V2 İmzalayıcı devrede...")
+                UnlimitedV2ApkSigner.signLargeApk(inputApk, outputApk) { pct, detail ->
+                    updateProgress(pct, "Büyük APK 64-bit imzalanıyor...", "Ne Yapılıyor: $detail")
+                }
+                return
+            }
+
             val keyGen = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
             val keyPair = keyGen.generateKeyPair()
             val cert = SelfSignedCertGenerator.generate(keyPair.private, keyPair.public)
@@ -1480,11 +1560,18 @@ class MainActivity : AppCompatActivity() {
                 .build()
                 .sign()
         } catch (e: Exception) {
-            throw RuntimeException(
-                "[HATA TÜRÜ: APK İmzalama Hatası]\n" +
-                "• SEBEP: Çevrilen APK paketine dijital sertifika eklenirken hata oluştu (${e.message}).\n" +
-                "• ÇÖZÜM: Telefon depolama alanınızda yeterli boş yer olduğundan emin olun."
-            )
+            try {
+                appendLog("[ONARIM] Standart imzalayıcı aşıldı (${e.message}), 64-bit V2 yedek motora geçiliyor...")
+                UnlimitedV2ApkSigner.signLargeApk(inputApk, outputApk) { pct, detail ->
+                    updateProgress(pct, "64-bit V2 imza kurtarma çalışıyor...", "Ne Yapılıyor: $detail")
+                }
+            } catch (e2: Exception) {
+                throw RuntimeException(
+                    "[HATA TÜRÜ: APK İmzalama Hatası]\n" +
+                    "• SEBEP: 64-bit V2 imzalama sırasında hata oluştu (${e2.message}).\n" +
+                    "• ÇÖZÜM: Telefon depolama alanınızda APK boyutunun en az 2 katı boş yer olduğundan emin olun."
+                )
+            }
         }
     }
 
@@ -1561,4 +1648,5 @@ class MainActivity : AppCompatActivity() {
         ignoreSwitchListener = false
     }
 }
- 
+
+        
