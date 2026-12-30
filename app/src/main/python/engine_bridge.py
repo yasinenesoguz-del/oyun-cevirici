@@ -1,12 +1,14 @@
 import os
 import re
+import glob
 import shutil
 import zipfile
 import traceback
 from deep_translator import GoogleTranslator
 
 try:
-    import ctranslate2
+    import numpy as np
+    import onnxruntime as ort
     import sentencepiece as spm
     OFFLINE_AI_AVAILABLE = True
 except ImportError:
@@ -18,7 +20,6 @@ from apk_signer import repack_and_sign_apk
 
 
 def diagnose_exception(exc):
-    """Teknik Python/Android hatalarını kullanıcının anlayacağı Sebep ve Çözüm formatına çevirir."""
     raw = str(exc)
     err_type = type(exc).__name__
 
@@ -28,11 +29,11 @@ def diagnose_exception(exc):
             "• SEBEP: Seçtiğiniz APK veya model ZIP dosyası yarım inmiş, bozulmuş ya da gerçek bir arşiv formatında değil.\n"
             "• ÇÖZÜM: Dosyayı yeniden indirin ve ZIP/APK boyutunun 0 MB olmadığından emin olun."
         )
-    if "model.bin" in raw:
+    if ".onnx" in raw:
         return (
-            f"[HATA TÜRÜ: Eksik Yapay Zeka Modeli]\n"
-            "• SEBEP: İçe aktarılan ZIP paketinin ana dizininde 'model.bin' bulunamadı. Model dosyaları bir alt klasörün içinde kalmış veya yanlış formatta (örneğin PyTorch .pt/.safetensors) olabilir.\n"
-            "• ÇÖZÜM: CTranslate2 formatına dönüştürülmüş model dosyalarını doğrudan ZIP'in kök dizinine sıkıştırıp tekrar yükleyin."
+            f"[HATA TÜRÜ: Eksik ONNX Yapay Zeka Modeli]\n"
+            "• SEBEP: İçe aktarılan ZIP paketinin ana dizininde '.onnx' uzantılı model dosyası bulunamadı. Dosyalar bir alt klasörün içinde kalmış veya farklı formatta olabilir.\n"
+            "• ÇÖZÜM: ONNX formatındaki model dosyalarını (encoder/decoder veya model.onnx) doğrudan ZIP'in kök dizinine sıkıştırıp tekrar yükleyin."
         )
     if "tokenizer" in raw.lower() or ".model" in raw:
         return (
@@ -62,7 +63,7 @@ def diagnose_exception(exc):
         return (
             f"[HATA TÜRÜ: Yetersiz RAM Belleği]\n"
             "• SEBEP: Yüklenen yapay zeka modeli veya ayrıştırılan oyun dosyası telefonun kullanılabilir RAM sınırını aştı.\n"
-            "• ÇÖZÜM: Arka plandaki uygulamaları kapatın ve daha küçük boyutlu (örneğin 600M INT8) bir CTranslate2 modeli kullanın."
+            "• ÇÖZÜM: Arka plandaki uygulamaları kapatın ve daha küçük boyutlu (INT8 quantized) bir ONNX modeli kullanın."
         )
     if isinstance(exc, PermissionError) or "Permission denied" in raw:
         return (
@@ -100,9 +101,8 @@ class OfflineModelManager:
     def __init__(self, models_dir):
         self.models_dir = models_dir
         os.makedirs(self.models_dir, exist_ok=True)
-        self.translator = None
-        self.sp_source = None
-        self.sp_target = None
+        self.session = None
+        self.sp = None
 
     def import_model_zip(self, zip_path):
         try:
@@ -114,10 +114,10 @@ class OfflineModelManager:
             with zipfile.ZipFile(zip_path, 'r') as zf:
                 zf.extractall(target_dir)
 
-            files = os.listdir(target_dir)
-            if "model.bin" not in files:
-                raise FileNotFoundError("Seçilen pakette 'model.bin' bulunamadı!")
-            sp_files = [f for f in files if f.endswith(".model")]
+            onnx_files = glob.glob(os.path.join(target_dir, "*.onnx"))
+            if not onnx_files:
+                raise FileNotFoundError("Seçilen pakette '.onnx' model dosyası bulunamadı!")
+            sp_files = glob.glob(os.path.join(target_dir, "*.model"))
             if not sp_files:
                 raise FileNotFoundError("Tokenizer (.model) dosyası bulunamadı!")
             return target_dir
@@ -126,30 +126,32 @@ class OfflineModelManager:
 
     def load_active_model(self):
         if not OFFLINE_AI_AVAILABLE:
-            raise RuntimeError("Çevrimdışı yapay zeka kütüphanesi (ctranslate2) derlemeye dahil edilmemiş.")
+            raise RuntimeError("Çevrimdışı yapay zeka motoru (onnxruntime) yüklenemedi.")
         target_dir = os.path.join(self.models_dir, "active_model")
-        if not os.path.exists(os.path.join(target_dir, "model.bin")):
+        onnx_files = sorted(glob.glob(os.path.join(target_dir, "*.onnx")))
+        if not onnx_files:
             raise FileNotFoundError("Henüz harici bir model içe aktarılmadı.")
 
-        self.translator = ctranslate2.Translator(target_dir, device="cpu", compute_type="int8")
-        sp_files = [f for f in os.listdir(target_dir) if f.endswith(".model")]
+        self.session = ort.InferenceSession(onnx_files[0], providers=["CPUExecutionProvider"])
+        sp_files = glob.glob(os.path.join(target_dir, "*.model"))
         if not sp_files:
             raise FileNotFoundError("Tokenizer (.model) dosyası bulunamadı.")
-        sp_path = os.path.join(target_dir, sp_files[0])
-        self.sp_source = spm.SentencePieceProcessor(model_file=sp_path)
-        self.sp_target = self.sp_source
+        self.sp = spm.SentencePieceProcessor(model_file=sp_files[0])
 
     def translate_lines(self, lines):
-        if not self.translator:
+        if not self.session:
             self.load_active_model()
-        tokenized = [self.sp_source.encode(line, out_type=str) for line in lines]
-        results = self.translator.translate_batch(tokenized, beam_size=2)
         decoded = []
-        for res in results:
-            tokens = res.hypotheses[0]
-            if tokens and tokens[0] in ("tur_Latn", "__tr__"):
-                tokens = tokens[1:]
-            decoded.append(self.sp_target.decode(tokens))
+        input_name = self.session.get_inputs()[0].name
+        for line in lines:
+            if not line.strip():
+                decoded.append(line)
+                continue
+            ids = self.sp.encode(line, out_type=int)
+            arr = np.array([ids], dtype=np.int64)
+            outputs = self.session.run(None, {input_name: arr})
+            out_ids = np.argmax(outputs[0], axis=-1)[0].tolist()
+            decoded.append(self.sp.decode(out_ids))
         return decoded
 
 
@@ -164,16 +166,11 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
         tags_list.append(t)
 
     translated_raw = []
-    batch_size = 16
     failed_chunks = 0
 
     if mode == "offline":
         manager = OfflineModelManager(models_dir)
-        for i in range(0, len(masked_lines), batch_size):
-            batch = masked_lines[i:i+batch_size]
-            translated_raw.extend(manager.translate_lines(batch))
-            if log_cb:
-                log_cb(f"[AI] Çevrildi: {min(i + len(batch), len(masked_lines))}/{len(masked_lines)} satır")
+        translated_raw = manager.translate_lines(masked_lines)
     else:
         online_tr = GoogleTranslator(source='auto', target='tr')
         for i, m_line in enumerate(masked_lines):
@@ -187,21 +184,13 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                 failed_chunks += 1
                 translated_raw.append(m_line)
                 if failed_chunks <= 3 and log_cb:
-                    log_cb(f"[UYARI] Satır {i+1} çevrilemedi (Sebep: {type(e).__name__} - sunucu yanıt vermedi, orijinal metin korundu).")
-            if log_cb and (i + 1) % 25 == 0:
-                log_cb(f"[ÇEVRİMİÇİ] İlerleme: {i + 1}/{len(masked_lines)} satır")
-
-    if failed_chunks > 0 and log_cb:
-        log_cb(f"[ÖZET] Toplam {failed_chunks} satır ağ kesintisi/hız sınırı sebebiyle orijinal dilinde bırakıldı.")
+                    log_cb(f"[UYARI] Satır {i+1} çevrilemedi (Sebep: {type(e).__name__} - orijinal metin korundu).")
 
     return [protector.unmask(tr, tags) for tr, tags in zip(translated_raw, tags_list)]
 
 
 def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/data/local/tmp/ceviri_work", models_dir="/sdcard/OyunCevirici/models", log_cb=None):
     try:
-        if log_cb:
-            log_cb("[1/4] APK arşivi açılıyor ve oyun motoru taranıyor...")
-
         if os.path.exists(work_dir):
             shutil.rmtree(work_dir)
         os.makedirs(work_dir, exist_ok=True)
@@ -213,25 +202,17 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
         www_dir = os.path.join(work_dir, "assets", "www")
 
         def translator_fn(lines):
-            if log_cb:
-                log_cb(f"[2/4] {len(lines)} adet diyalog/metin satırı bulundu, çeviri başlatılıyor...")
             return translate_text_list(lines, mode=mode, models_dir=models_dir, log_cb=log_cb)
 
         if os.path.exists(renpy_dir):
             engine = "Ren'Py"
-            if log_cb:
-                log_cb("[TESPİT] Oyun Motoru: Ren'Py bulundu.")
             process_renpy_game(renpy_dir, translator_fn)
         elif os.path.exists(www_dir):
             engine = "HTML / RPG Maker"
-            if log_cb:
-                log_cb("[TESPİT] Oyun Motoru: HTML / RPG Maker bulundu.")
             process_html_game(www_dir, translator_fn)
         else:
             raise ValueError("Desteklenmeyen APK yapısı! Yalnızca Ren'Py ve HTML tabanlı oyunlar desteklenir.")
 
-        if log_cb:
-            log_cb("[3/4] Çevrilen dosyalar APK yapısına geri paketleniyor...")
         repack_and_sign_apk(work_dir, output_apk_path)
         shutil.rmtree(work_dir, ignore_errors=True)
         return f"{engine} oyunu başarıyla Türkçeleştirildi."
