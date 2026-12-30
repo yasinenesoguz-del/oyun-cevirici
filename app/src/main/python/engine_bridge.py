@@ -248,7 +248,194 @@ class TagAndNameProtector:
             text = re.sub(rf'\s*__XTAG{i}__\s*', tok, text)
         return text.strip()
 class OfflineModelManager:
+    class OfflineModelManager:
     def __init__(self, models_dir):
+        self.models_dir = models_dir
+        os.makedirs(self.models_dir, exist_ok=True)
+        self.vocab = {}
+        self.id_to_token = {}
+        self.sp_source = None
+        self.sp_target = None
+        self.encoder_path = None
+        self.decoder_path = None
+        self.eos_id = 0
+        self.pad_id = 58100
+        self.decoder_start_id = 58100
+
+    def import_model_zip(self, zip_path):
+        try:
+            base_name = os.path.splitext(os.path.basename(zip_path))[0]
+            if base_name == "imported_model":
+                base_name = "opus_mt_en_tr"
+            target_dir = os.path.join(self.models_dir, base_name)
+            if os.path.exists(target_dir):
+                shutil.rmtree(target_dir)
+            os.makedirs(target_dir, exist_ok=True)
+
+            with zipfile.ZipFile(zip_path, 'r') as zf:
+                zf.extractall(target_dir)
+
+            onnx_files = glob.glob(os.path.join(target_dir, "**", "*.onnx"), recursive=True)
+            json_files = glob.glob(os.path.join(target_dir, "**", "*.json"), recursive=True)
+            spm_files = glob.glob(os.path.join(target_dir, "**", "*.spm"), recursive=True)
+            if not onnx_files and not json_files:
+                raise FileNotFoundError("Seçilen pakette '.onnx' model veya '.json' sözlük dosyası bulunamadı!")
+            if onnx_files and not spm_files and not json_files:
+                raise FileNotFoundError("ONNX modelinin yanında 'source.spm / target.spm' veya 'vocab.json' bulunamadı!")
+            return target_dir
+        except Exception as e:
+            raise RuntimeError(diagnose_exception(e))
+
+    def load_active_model(self):
+        onnx_files = glob.glob(os.path.join(self.models_dir, "**", "*.onnx"), recursive=True)
+        json_files = glob.glob(os.path.join(self.models_dir, "**", "*.json"), recursive=True)
+        spm_files = glob.glob(os.path.join(self.models_dir, "**", "*.spm"), recursive=True)
+
+        if not onnx_files and not json_files:
+            raise FileNotFoundError("Henüz harici bir model içe aktarılmadı.")
+
+        for of in onnx_files:
+            low = os.path.basename(of).lower()
+            if "encoder" in low:
+                self.encoder_path = of
+            elif "decoder" in low and "with_past" not in low:
+                self.decoder_path = of
+
+        for sp in spm_files:
+            low = os.path.basename(sp).lower()
+            if "source" in low:
+                self.sp_source = sp
+            elif "target" in low:
+                self.sp_target = sp
+        if not self.sp_source and spm_files:
+            self.sp_source = spm_files[0]
+        if not self.sp_target and self.sp_source:
+            self.sp_target = self.sp_source
+
+        for jf in json_files:
+            low = os.path.basename(jf).lower()
+            try:
+                with open(jf, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                if "config" in low and isinstance(data, dict):
+                    self.eos_id = int(data.get("eos_token_id", self.eos_id))
+                    self.pad_id = int(data.get("pad_token_id", self.pad_id))
+                    self.decoder_start_id = int(data.get("decoder_start_token_id", self.pad_id))
+                elif "vocab" in low and isinstance(data, dict):
+                    self.vocab.update({str(k): int(v) for k, v in data.items() if isinstance(v, int)})
+                    self.id_to_token = {int(v): str(k) for k, v in data.items() if isinstance(v, int)}
+                elif isinstance(data, dict):
+                    self.vocab.update({k.lower(): str(v) for k, v in data.items() if isinstance(v, str)})
+            except Exception:
+                pass
+
+    def _encode_text(self, text):
+        if self.sp_source:
+            import sentencepiece as spm
+            sp = spm.SentencePieceProcessor(model_file=self.sp_source)
+            pieces = sp.encode(text, out_type=str)
+            if self.vocab:
+                ids = [self.vocab.get(p, self.vocab.get("<unk>", 1)) for p in pieces]
+            else:
+                ids = sp.encode(text, out_type=int)
+            return ids + [self.eos_id]
+        words = text.split()
+        return [self.vocab.get(w, 1) for w in words] + [self.eos_id]
+
+    def _decode_ids(self, ids):
+        clean_ids = [i for i in ids if i not in (self.eos_id, self.pad_id, self.decoder_start_id)]
+        if self.sp_target:
+            import sentencepiece as spm
+            sp = spm.SentencePieceProcessor(model_file=self.sp_target)
+            if self.id_to_token:
+                pieces = [self.id_to_token.get(i, "") for i in clean_ids]
+                return sp.decode(pieces).strip()
+            return sp.decode(clean_ids).strip()
+        if self.id_to_token:
+            txt = "".join(self.id_to_token.get(i, "") for i in clean_ids)
+            return txt.replace("▁", " ").strip()
+        return ""
+
+    def _run_onnx_translate(self, lines):
+        import numpy as np
+        from java import jclass
+
+        OrtEnvironment = jclass("ai.onnxruntime.OrtEnvironment")
+        OnnxTensor = jclass("ai.onnxruntime.OnnxTensor")
+        LongBuffer = jclass("java.nio.LongBuffer")
+
+        env = OrtEnvironment.getEnvironment()
+        enc_session = env.createSession(self.encoder_path)
+        dec_session = env.createSession(self.decoder_path)
+
+        results = []
+        try:
+            for line in lines:
+                if not line.strip():
+                    results.append(line)
+                    continue
+                input_ids = self._encode_text(line)
+                seq_len = len(input_ids)
+                shape = [1, seq_len]
+
+                inp_tensor = OnnxTensor.createTensor(env, LongBuffer.wrap(input_ids), shape)
+                mask_tensor = OnnxTensor.createTensor(env, LongBuffer.wrap([1] * seq_len), shape)
+
+                enc_inputs = jclass("java.util.HashMap")()
+                enc_inputs.put("input_ids", inp_tensor)
+                enc_inputs.put("attention_mask", mask_tensor)
+
+                enc_out = enc_session.run(enc_inputs)
+                hidden_state = enc_out.get(0)
+
+                generated = [self.decoder_start_id]
+                for _ in range(96):
+                    dec_ids_tensor = OnnxTensor.createTensor(
+                        env, LongBuffer.wrap(generated), [1, len(generated)]
+                    )
+                    dec_inputs = jclass("java.util.HashMap")()
+                    dec_inputs.put("input_ids", dec_ids_tensor)
+                    dec_inputs.put("encoder_hidden_states", hidden_state)
+                    dec_inputs.put("encoder_attention_mask", mask_tensor)
+
+                    dec_out = dec_session.run(dec_inputs)
+                    logits = dec_out.get(0).getValue()
+                    last_step_logits = np.array(logits[0][-1], dtype=np.float32)
+                    next_id = int(np.argmax(last_step_logits))
+
+                    dec_out.close()
+                    dec_ids_tensor.close()
+
+                    if next_id == self.eos_id:
+                        break
+                    generated.append(next_id)
+
+                enc_out.close()
+                inp_tensor.close()
+                mask_tensor.close()
+
+                decoded = self._decode_ids(generated)
+                results.append(decoded if decoded else line)
+        finally:
+            enc_session.close()
+            dec_session.close()
+
+        return results
+
+    def translate_lines(self, lines):
+        self.load_active_model()
+        if self.encoder_path and self.decoder_path:
+            return self._run_onnx_translate(lines)
+
+        translated = []
+        for line in lines:
+            key = line.strip().lower()
+            if key in self.vocab and isinstance(self.vocab[key], str):
+                translated.append(self.vocab[key])
+            else:
+                translated.append(line)
+        return translated
+
         self.models_dir = models_dir
         os.makedirs(self.models_dir, exist_ok=True)
         self.vocab = {}
