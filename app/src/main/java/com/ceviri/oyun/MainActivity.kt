@@ -484,8 +484,7 @@ class MainActivity : AppCompatActivity() {
             ApkSigner.Builder(listOf(signerConfig))
                 .setInputApk(inputApk)
                 .setOutputApk(outputApk)
-                .setV1SigningEnabled(true)
-                .setV2SigningEna                
+                .setV1SigningEnabled(true)               
                 .setV2SigningEnabled(true)
                 .build()
                 .sign()
