@@ -1,4 +1,5 @@
 import os
+import re
 import json
 from bs4 import BeautifulSoup
 
@@ -15,6 +16,8 @@ OTHER_LANG_CODES = {
     "pl", "ar", "id", "vi", "russian", "spanish", "french", "german", "japanese"
 }
 
+TYRANO_CHOICE_RE = re.compile(r'(\[(?:glink|link)\b[^\]]*?\btext\s*=\s*")([^"]+)(")', re.IGNORECASE)
+
 
 def _is_ignored_locale_file(rel_path):
     parts = [p.lower() for p in rel_path.replace("\\", "/").split("/")]
@@ -28,6 +31,7 @@ def _is_ignored_locale_file(rel_path):
 
 
 def process_html_game(www_dir, translator_fn):
+    has_tyrano = False
     for root, _, files in os.walk(www_dir):
         for file in files:
             full_path = os.path.join(root, file)
@@ -41,6 +45,53 @@ def process_html_game(www_dir, translator_fn):
                 _translate_html_file(full_path, translator_fn)
             elif low_name.endswith(".json"):
                 _translate_rpgmaker_json(full_path, translator_fn)
+            elif low_name.endswith(".ks"):
+                has_tyrano = True
+                _translate_tyrano_ks_file(full_path, translator_fn)
+    return "TyranoScript / HTML" if has_tyrano else "HTML / RPG Maker MV-MZ"
+
+
+def _translate_tyrano_ks_file(file_path, translator_fn):
+    with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
+        lines = f.readlines()
+
+    to_translate = []
+    actions = []
+
+    for idx, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith((";", "*", "//")):
+            continue
+
+        m_choice = TYRANO_CHOICE_RE.search(line)
+        if m_choice:
+            choice_txt = m_choice.group(2).strip()
+            if len(choice_txt) > 1:
+                to_translate.append(choice_txt)
+                actions.append(("choice", idx, m_choice.start(2), m_choice.end(2)))
+            continue
+
+        if stripped.startswith("@") or (stripped.startswith("[") and stripped.endswith("]")):
+            continue
+
+        clean_dialogue = re.sub(r'\[[^\]]+\]', '', stripped).strip()
+        if len(clean_dialogue) > 1:
+            to_translate.append(stripped)
+            actions.append(("line", idx, line[:len(line) - len(line.lstrip())]))
+
+    if to_translate:
+        translated = translator_fn(to_translate)
+        for act, tr in zip(actions, translated):
+            if act[0] == "choice":
+                _, idx, s, e = act
+                safe_tr = tr.replace('"', "'")
+                lines[idx] = lines[idx][:s] + safe_tr + lines[idx][e:]
+            else:
+                _, idx, indent = act
+                lines[idx] = f"{indent}{tr}\n"
+
+        with open(file_path, "w", encoding="utf-8") as f:
+            f.writelines(lines)
 
 
 def _translate_html_file(file_path, translator_fn):
@@ -76,7 +127,6 @@ def _translate_rpgmaker_json(file_path, translator_fn):
     strings_to_translate = []
     setters = []
 
-    # Düz dil sözlüğü mü kontrol et (ör. {"start": "New Game", "exit": "Quit"})
     is_flat_locale_dict = (
         isinstance(data, dict)
         and len(data) > 0
