@@ -92,7 +92,6 @@ COMMON_GAME_TERMS = {
     "afternoon": "Öğleden Sonra",
     "evening": "Akşam",
 }
-
 COMMON_ENGLISH_STARTERS = {
     "I", "The", "A", "An", "This", "That", "These", "Those", "It", "He", "She",
     "They", "We", "You", "My", "Your", "His", "Her", "Their", "Our", "In", "On",
@@ -161,11 +160,11 @@ def diagnose_exception(exc):
             "• SEBEP: Seçtiğiniz APK veya model ZIP dosyası yarım inmiş, bozulmuş ya da gerçek bir arşiv formatında değil.\n"
             "• ÇÖZÜM: Dosyayı yeniden indirin ve ZIP/APK boyutunun 0 MB olmadığından emin olun."
         )
-    if ".onnx" in raw or "sözlük" in raw.lower():
+    if ".onnx" in raw or "sözlük" in raw.lower() or "vocab" in raw.lower():
         return (
             "[HATA TÜRÜ: Eksik Çevrimdışı Model Dosyası]\n"
-            "• SEBEP: İçe aktarılan ZIP paketinin ana dizininde '.onnx' model dosyası veya '.json' sözlük dosyası bulunamadı.\n"
-            "• ÇÖZÜM: Model dosyalarını bir alt klasörün içine koymadan doğrudan ZIP'in kök dizinine sıkıştırıp tekrar yükleyin."
+            "• SEBEP: İçe aktarılan ZIP paketinde '.onnx' model dosyaları veya 'vocab.json' sözlük dosyası bulunamadı.\n"
+            "• ÇÖZÜM: encoder_model.onnx, decoder_model.onnx, vocab.json ve config.json dosyalarını ZIP içine koyup tekrar yükleyin."
         )
     if "Henüz harici bir model" in raw:
         return (
@@ -204,15 +203,12 @@ def diagnose_exception(exc):
         "• ÇÖZÜM: Aşağıdaki teknik dökümü kopyalayarak inceleyin veya farklı bir APK ile tekrar deneyin.\n"
         f"• DETAY: {traceback.format_exc(limit=2).strip()}"
     )
-
-
 class TagAndNameProtector:
     def __init__(self, extra_names=None):
         self.tag_pattern = re.compile(r'(\[[^\[\]]+\]|\{[^{}]+\}|<[^>]+>|\\n|\\r|\\t|%[sdif])')
         self.extra_names = set(extra_names or [])
 
     def _mask_proper_nouns(self, text, tokens):
-        # 1) Kullanıcı veya karakter listesindeki özel isimleri koru
         for name in sorted(self.extra_names, key=len, reverse=True):
             if len(name) >= 2:
                 pat = re.compile(rf'\b{re.escape(name)}\b')
@@ -221,7 +217,6 @@ class TagAndNameProtector:
                     return f" __XTAG{len(tokens)-1}__ "
                 text = pat.sub(_rep_known, text)
 
-        # 2) Cümle ortasında büyük harfle başlayan özel isimleri koru (ör. Elena, Marcus)
         word_pat = re.compile(r'(?<=[a-z,;:\s"\'])\b([A-Z][a-z]{2,})\b')
         def _rep_cap(m):
             w = m.group(1)
@@ -248,19 +243,19 @@ class TagAndNameProtector:
             text = re.sub(rf'\s*__XTAG{i}__\s*', tok, text)
         return text.strip()
 class OfflineModelManager:
-    class OfflineModelManager:
     def __init__(self, models_dir):
         self.models_dir = models_dir
         os.makedirs(self.models_dir, exist_ok=True)
         self.vocab = {}
         self.id_to_token = {}
-        self.sp_source = None
-        self.sp_target = None
+        self.simple_dict = {}
         self.encoder_path = None
         self.decoder_path = None
         self.eos_id = 0
         self.pad_id = 58100
         self.decoder_start_id = 58100
+        self.unk_id = 1
+        self.max_piece_len = 16
 
     def import_model_zip(self, zip_path):
         try:
@@ -277,11 +272,10 @@ class OfflineModelManager:
 
             onnx_files = glob.glob(os.path.join(target_dir, "**", "*.onnx"), recursive=True)
             json_files = glob.glob(os.path.join(target_dir, "**", "*.json"), recursive=True)
-            spm_files = glob.glob(os.path.join(target_dir, "**", "*.spm"), recursive=True)
             if not onnx_files and not json_files:
                 raise FileNotFoundError("Seçilen pakette '.onnx' model veya '.json' sözlük dosyası bulunamadı!")
-            if onnx_files and not spm_files and not json_files:
-                raise FileNotFoundError("ONNX modelinin yanında 'source.spm / target.spm' veya 'vocab.json' bulunamadı!")
+            if onnx_files and not json_files:
+                raise FileNotFoundError("ONNX modelinin yanında 'vocab.json' ve 'config.json' dosyaları bulunamadı!")
             return target_dir
         except Exception as e:
             raise RuntimeError(diagnose_exception(e))
@@ -289,7 +283,6 @@ class OfflineModelManager:
     def load_active_model(self):
         onnx_files = glob.glob(os.path.join(self.models_dir, "**", "*.onnx"), recursive=True)
         json_files = glob.glob(os.path.join(self.models_dir, "**", "*.json"), recursive=True)
-        spm_files = glob.glob(os.path.join(self.models_dir, "**", "*.spm"), recursive=True)
 
         if not onnx_files and not json_files:
             raise FileNotFoundError("Henüz harici bir model içe aktarılmadı.")
@@ -301,17 +294,6 @@ class OfflineModelManager:
             elif "decoder" in low and "with_past" not in low:
                 self.decoder_path = of
 
-        for sp in spm_files:
-            low = os.path.basename(sp).lower()
-            if "source" in low:
-                self.sp_source = sp
-            elif "target" in low:
-                self.sp_target = sp
-        if not self.sp_source and spm_files:
-            self.sp_source = spm_files[0]
-        if not self.sp_target and self.sp_source:
-            self.sp_target = self.sp_source
-
         for jf in json_files:
             low = os.path.basename(jf).lower()
             try:
@@ -322,42 +304,54 @@ class OfflineModelManager:
                     self.pad_id = int(data.get("pad_token_id", self.pad_id))
                     self.decoder_start_id = int(data.get("decoder_start_token_id", self.pad_id))
                 elif "vocab" in low and isinstance(data, dict):
-                    self.vocab.update({str(k): int(v) for k, v in data.items() if isinstance(v, int)})
-                    self.id_to_token = {int(v): str(k) for k, v in data.items() if isinstance(v, int)}
+                    for k, v in data.items():
+                        if isinstance(v, int):
+                            self.vocab[str(k)] = int(v)
+                            self.id_to_token[int(v)] = str(k)
+                elif "tokenizer" in low and isinstance(data, dict):
+                    model_vocab = data.get("model", {}).get("vocab", {})
+                    if isinstance(model_vocab, dict):
+                        for k, v in model_vocab.items():
+                            if isinstance(v, int):
+                                self.vocab[str(k)] = int(v)
+                                self.id_to_token[int(v)] = str(k)
                 elif isinstance(data, dict):
-                    self.vocab.update({k.lower(): str(v) for k, v in data.items() if isinstance(v, str)})
+                    self.simple_dict.update({k.lower(): str(v) for k, v in data.items() if isinstance(v, str)})
             except Exception:
                 pass
 
+        if self.vocab:
+            self.unk_id = self.vocab.get("<unk>", 1)
+            self.max_piece_len = min(20, max((len(k) for k in self.vocab.keys()), default=16))
     def _encode_text(self, text):
-        if self.sp_source:
-            import sentencepiece as spm
-            sp = spm.SentencePieceProcessor(model_file=self.sp_source)
-            pieces = sp.encode(text, out_type=str)
-            if self.vocab:
-                ids = [self.vocab.get(p, self.vocab.get("<unk>", 1)) for p in pieces]
+        normalized = "▁" + re.sub(r"\s+", "▁", text.strip())
+        ids = []
+        i = 0
+        n = len(normalized)
+        while i < n:
+            matched_id = None
+            end_limit = min(n, i + self.max_piece_len)
+            for j in range(end_limit, i, -1):
+                sub = normalized[i:j]
+                if sub in self.vocab:
+                    matched_id = self.vocab[sub]
+                    i = j
+                    break
+            if matched_id is None:
+                ids.append(self.unk_id)
+                i += 1
             else:
-                ids = sp.encode(text, out_type=int)
-            return ids + [self.eos_id]
-        words = text.split()
-        return [self.vocab.get(w, 1) for w in words] + [self.eos_id]
+                ids.append(matched_id)
+        return ids + [self.eos_id]
 
     def _decode_ids(self, ids):
-        clean_ids = [i for i in ids if i not in (self.eos_id, self.pad_id, self.decoder_start_id)]
-        if self.sp_target:
-            import sentencepiece as spm
-            sp = spm.SentencePieceProcessor(model_file=self.sp_target)
-            if self.id_to_token:
-                pieces = [self.id_to_token.get(i, "") for i in clean_ids]
-                return sp.decode(pieces).strip()
-            return sp.decode(clean_ids).strip()
-        if self.id_to_token:
-            txt = "".join(self.id_to_token.get(i, "") for i in clean_ids)
-            return txt.replace("▁", " ").strip()
-        return ""
+        skip_ids = {self.eos_id, self.pad_id, self.decoder_start_id}
+        pieces = [self.id_to_token.get(i, "") for i in ids if i not in skip_ids]
+        raw = "".join(pieces)
+        raw = raw.replace("</s>", "").replace("<pad>", "").replace("<unk>", "")
+        return raw.replace("▁", " ").strip()
 
     def _run_onnx_translate(self, lines):
-        import numpy as np
         from java import jclass
 
         OrtEnvironment = jclass("ai.onnxruntime.OrtEnvironment")
@@ -400,8 +394,8 @@ class OfflineModelManager:
 
                     dec_out = dec_session.run(dec_inputs)
                     logits = dec_out.get(0).getValue()
-                    last_step_logits = np.array(logits[0][-1], dtype=np.float32)
-                    next_id = int(np.argmax(last_step_logits))
+                    last_row = list(logits[0][-1])
+                    next_id = max(range(len(last_row)), key=last_row.__getitem__)
 
                     dec_out.close()
                     dec_ids_tensor.close()
@@ -424,70 +418,17 @@ class OfflineModelManager:
 
     def translate_lines(self, lines):
         self.load_active_model()
-        if self.encoder_path and self.decoder_path:
+        if self.encoder_path and self.decoder_path and self.vocab:
             return self._run_onnx_translate(lines)
 
         translated = []
         for line in lines:
             key = line.strip().lower()
-            if key in self.vocab and isinstance(self.vocab[key], str):
-                translated.append(self.vocab[key])
+            if key in self.simple_dict:
+                translated.append(self.simple_dict[key])
             else:
                 translated.append(line)
         return translated
-
-        self.models_dir = models_dir
-        os.makedirs(self.models_dir, exist_ok=True)
-        self.vocab = {}
-
-    def import_model_zip(self, zip_path):
-        try:
-            base_name = os.path.splitext(os.path.basename(zip_path))[0]
-            if base_name == "imported_model":
-                base_name = "active_model"
-            target_dir = os.path.join(self.models_dir, base_name)
-            if os.path.exists(target_dir):
-                shutil.rmtree(target_dir)
-            os.makedirs(target_dir, exist_ok=True)
-
-            with zipfile.ZipFile(zip_path, 'r') as zf:
-                zf.extractall(target_dir)
-
-            onnx_files = glob.glob(os.path.join(target_dir, "**", "*.onnx"), recursive=True)
-            json_files = glob.glob(os.path.join(target_dir, "**", "*.json"), recursive=True)
-            if not onnx_files and not json_files:
-                raise FileNotFoundError("Seçilen pakette '.onnx' model veya '.json' sözlük dosyası bulunamadı!")
-            return target_dir
-        except Exception as e:
-            raise RuntimeError(diagnose_exception(e))
-
-    def load_active_model(self):
-        onnx_files = glob.glob(os.path.join(self.models_dir, "**", "*.onnx"), recursive=True)
-        json_files = glob.glob(os.path.join(self.models_dir, "**", "*.json"), recursive=True)
-        if not onnx_files and not json_files:
-            raise FileNotFoundError("Henüz harici bir model içe aktarılmadı.")
-
-        for jf in json_files:
-            try:
-                with open(jf, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if isinstance(data, dict):
-                    self.vocab.update({k.lower(): str(v) for k, v in data.items() if isinstance(v, str)})
-            except Exception:
-                pass
-
-    def translate_lines(self, lines):
-        self.load_active_model()
-        translated = []
-        for line in lines:
-            key = line.strip().lower()
-            if key in self.vocab:
-                translated.append(self.vocab[key])
-            else:
-                translated.append(line)
-        return translated
-
-
 def _translate_online_batch(batch_items):
     """25 satırlık paketi tek HTTP isteğiyle çevirir; ayrıştırılamazsa tekli yedek moda düşer."""
     translator = GoogleTranslator(source='auto', target='tr')
@@ -522,7 +463,6 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
     db_path = os.path.join(os.path.dirname(models_dir), "translation_memory.db")
     tm_db = TranslationMemoryDB(db_path)
 
-    # Ren'Py karakter tanımlarındaki özel isimleri otomatik topla
     detected_names = set()
     for ln in lines:
         for m in re.findall(r'Character\s*\(\s*["\']([A-Z][a-zA-Z0-9_-]{1,20})["\']', ln):
@@ -549,7 +489,6 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
             new_pairs[u_line] = tr_term
             continue
         to_translate.append(u_line)
-
     if to_translate:
         masked_items = []
         tokens_map = {}
