@@ -1482,23 +1482,32 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+        private fun runShizukuCommand(cmd: Array<String>): Process {
+        val method = Shizuku::class.java.getDeclaredMethod(
+            "newProcess",
+            Array<String>::class.java,
+            Array<String>::class.java,
+            String::class.java
+        )
+        method.isAccessible = true
+        return method.invoke(null, cmd, null, null) as Process
+    }
+
     private fun installViaShizukuStream(apk: File) {
         updateProgress(95, "Shizuku üzerinden paket kuruluyor...", "Ne Yapılıyor: ${apk.name} sistem paket yöneticisine aktarılıyor...")
         appendLog("[SHIZUKU] Kurulum başlatıldı: ${apk.absolutePath}")
         thread {
             try {
                 val size = apk.length()
-                val createProc = Shizuku.newProcess(arrayOf("pm", "install-create", "-S", size.toString()), null, null)
+                val createProc = runShizukuCommand(arrayOf("pm", "install-create", "-S", size.toString()))
                 val createOut = createProc.inputStream.bufferedReader().readText()
                 createProc.waitFor()
 
                 val sessionId = Regex("\\[(\\d+)]").find(createOut)?.groupValues?.get(1)
                     ?: throw IllegalStateException("Kurulum oturumu açılamadı: $createOut")
 
-                val writeProc = Shizuku.newProcess(
-                    arrayOf("pm", "install-write", "-S", size.toString(), sessionId, "base.apk", "-"),
-                    null,
-                    null
+                val writeProc = runShizukuCommand(
+                    arrayOf("pm", "install-write", "-S", size.toString(), sessionId, "base.apk", "-")
                 )
                 apk.inputStream().use { input ->
                     writeProc.outputStream.use { out ->
@@ -1507,7 +1516,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 writeProc.waitFor()
 
-                val commitProc = Shizuku.newProcess(arrayOf("pm", "install-commit", sessionId), null, null)
+                val commitProc = runShizukuCommand(arrayOf("pm", "install-commit", sessionId))
                 val commitOut = commitProc.inputStream.bufferedReader().readText()
                 val commitErr = commitProc.errorStream.bufferedReader().readText()
                 val exitCode = commitProc.waitFor()
@@ -1530,6 +1539,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
     }
+
 
     private fun signApkFile(inputApk: File, outputApk: File) {
         val twoGbLimit = 2_000_000_000L
