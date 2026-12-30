@@ -40,7 +40,8 @@ chaquopy {
             install("deep-translator")
             install("beautifulsoup4")
             install("sentencepiece")
-            install("ctranslate2")
+            install("onnxruntime")
+            install("numpy")
         }
     }
 }
