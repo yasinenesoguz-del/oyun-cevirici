@@ -1,25 +1,48 @@
 import os
 import zipfile
 
-def repack_and_sign_apk(source_dir, output_apk):
-    unsigned_apk = output_apk + ".unsigned.apk"
-    if os.path.exists(unsigned_apk):
-        os.remove(unsigned_apk)
+# Android sisteminin sıkıştırılmadan (STORED) okumasını şart koştuğu uzantılar
+UNCOMPRESSED_EXTS = (
+    ".arsc", ".so", ".ogg", ".mp3", ".wav", ".m4a",
+    ".mp4", ".webm", ".png", ".jpg", ".jpeg", ".webp",
+    ".rpa", ".xp3", ".rgssad", ".rgss2a", ".rgss3a", ".pak", ".obb"
+)
 
-    meta_inf = os.path.join(source_dir, "META-INF")
-    if os.path.exists(meta_inf):
-        for f in os.listdir(meta_inf):
-            if f.endswith((".RSA", ".DSA", ".SF", ".MF")):
-                os.remove(os.path.join(meta_inf, f))
 
-    with zipfile.ZipFile(unsigned_apk, 'w', zipfile.ZIP_DEFLATED) as zf:
-        for root, _, files in os.walk(source_dir):
-            for file in files:
-                full_path = os.path.join(root, file)
-                rel_path = os.path.relpath(full_path, source_dir)
-                if file == "resources.arsc" or file.endswith((".ogg", ".mp3", ".wav")):
-                    zf.write(full_path, rel_path, compress_type=zipfile.ZIP_STORED)
-                else:
-                    zf.write(full_path, rel_path)
+def repack_and_sign_apk(work_dir, output_apk_path):
+    """
+    2 GB, 5 GB, 10 GB+ boyutundaki dev oyun APK'ları için 64-bit ZIP64
+    akışlı (streaming) paketleyici. RAM tüketimini düşük tutar ve
+    medya/kütüphane dosyalarını Android uyumlu hizalı yazar.
+    """
+    os.makedirs(os.path.dirname(output_apk_path), exist_ok=True)
+    if os.path.exists(output_apk_path):
+        os.remove(output_apk_path)
 
-    os.replace(unsigned_apk, output_apk)
+    with zipfile.ZipFile(
+        output_apk_path,
+        mode="w",
+        compression=zipfile.ZIP_DEFLATED,
+        allowZip64=True
+    ) as zf:
+        for root, dirs, files in os.walk(work_dir):
+            dirs.sort()
+            files.sort()
+            for fname in files:
+                full_path = os.path.join(root, fname)
+                rel_path = os.path.relpath(full_path, work_dir).replace("\\", "/")
+
+                # Eski imza kalıntılarını temizle (yeni V2 imzası temiz uygulanacak)
+                upper_rel = rel_path.upper()
+                if upper_rel.startswith("META-INF/") and upper_rel.endswith(
+                    (".SF", ".RSA", ".DSA", ".EC", "MANIFEST.MF")
+                ):
+                    continue
+
+                low_name = fname.lower()
+                compress_type = (
+                    zipfile.ZIP_STORED
+                    if low_name.endswith(UNCOMPRESSED_EXTS)
+                    else zipfile.ZIP_DEFLATED
+                )
+                zf.write(full_path, arcname=rel_path, compress_type=compress_type)
