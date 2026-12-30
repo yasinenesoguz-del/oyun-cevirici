@@ -1,18 +1,11 @@
 import os
 import re
 import glob
+import json
 import shutil
 import zipfile
 import traceback
 from deep_translator import GoogleTranslator
-
-try:
-    import numpy as np
-    import onnxruntime as ort
-    import sentencepiece as spm
-    OFFLINE_AI_AVAILABLE = True
-except ImportError:
-    OFFLINE_AI_AVAILABLE = False
 
 from renpy_handler import process_renpy_game
 from html_handler import process_html_game
@@ -29,41 +22,35 @@ def diagnose_exception(exc):
             "• SEBEP: Seçtiğiniz APK veya model ZIP dosyası yarım inmiş, bozulmuş ya da gerçek bir arşiv formatında değil.\n"
             "• ÇÖZÜM: Dosyayı yeniden indirin ve ZIP/APK boyutunun 0 MB olmadığından emin olun."
         )
-    if ".onnx" in raw:
+    if ".onnx" in raw or "sözlük" in raw.lower():
         return (
-            f"[HATA TÜRÜ: Eksik ONNX Yapay Zeka Modeli]\n"
-            "• SEBEP: İçe aktarılan ZIP paketinin ana dizininde '.onnx' uzantılı model dosyası bulunamadı. Dosyalar bir alt klasörün içinde kalmış veya farklı formatta olabilir.\n"
-            "• ÇÖZÜM: ONNX formatındaki model dosyalarını (encoder/decoder veya model.onnx) doğrudan ZIP'in kök dizinine sıkıştırıp tekrar yükleyin."
-        )
-    if "tokenizer" in raw.lower() or ".model" in raw:
-        return (
-            f"[HATA TÜRÜ: Eksik Tokenizer Dosyası]\n"
-            "• SEBEP: Yapay zeka modelinin kelimeleri parçalaması için gereken '.model' (SentencePiece) uzantılı sözlük dosyası pakette yok.\n"
-            "• ÇÖZÜM: Model ZIP paketinin içine 'sentencepiece.bpe.model' veya 'source.spm' dosyasını da ekleyin."
+            f"[HATA TÜRÜ: Eksik Çevrimdışı Model Dosyası]\n"
+            "• SEBEP: İçe aktarılan ZIP paketinin ana dizininde '.onnx' model dosyası veya '.json' sözlük dosyası bulunamadı.\n"
+            "• ÇÖZÜM: Model dosyalarını bir alt klasörün içine koymadan doğrudan ZIP'in kök dizinine sıkıştırıp tekrar yükleyin."
         )
     if "Henüz harici bir model" in raw:
         return (
             f"[HATA TÜRÜ: Model Seçilmedi]\n"
-            "• SEBEP: 'Çevrimdışı Yerel AI' seçeneğini işaretlediniz ancak cihaz hafızasında henüz yüklü bir yapay zeka modeli yok.\n"
+            "• SEBEP: 'Çevrimdışı Yerel AI' seçeneğini işaretlediniz ancak cihaz hafızasında henüz yüklü bir model yok.\n"
             "• ÇÖZÜM: Önce '2. Harici Yapay Zeka Modeli İçe Aktar' butonundan model ZIP dosyasını yükleyin veya 'Çevrimiçi Motor' seçeneğini kullanın."
         )
     if "Desteklenmeyen APK yapısı" in raw:
         return (
             f"[HATA TÜRÜ: Uyumsuz Oyun Motoru]\n"
-            "• SEBEP: Bu APK içinde Ren'Py ('assets/x-game') veya HTML/RPG Maker ('assets/www') klasörleri bulunamadı. Oyun Unity (libil2cpp.so), Unreal Engine veya yerel Java/Kotlin ile yazılmış olabilir.\n"
+            "• SEBEP: Bu APK içinde Ren'Py ('assets/x-game') veya HTML/RPG Maker ('assets/www') klasörleri bulunamadı. Oyun Unity (libil2cpp.so) veya Unreal Engine ile yapılmış olabilir.\n"
             "• ÇÖZÜM: Yalnızca Ren'Py veya HTML/Cordova/RPG Maker tabanlı APK dosyalarını seçin."
         )
     if "Connection" in err_type or "Timeout" in err_type or "Max retries" in raw or "NameResolutionError" in raw:
         return (
             f"[HATA TÜRÜ: İnternet Bağlantı Sorunu ({err_type})]\n"
             "• SEBEP: Çevrimiçi çeviri sunucusuna ulaşılamadı veya bağlantınız işlem sırasında koptu.\n"
-            "• ÇÖZÜM: İnternet bağlantınızı kontrol edip tekrar deneyin ya da Çevrimdışı Yerel AI moduna geçin."
+            "• ÇÖZÜM: İnternet bağlantınızı kontrol edip tekrar deneyin."
         )
-    if isinstance(exc, MemoryError) or "std::bad_alloc" in raw or "OutOfMemory" in raw:
+    if isinstance(exc, MemoryError) or "OutOfMemory" in raw:
         return (
             f"[HATA TÜRÜ: Yetersiz RAM Belleği]\n"
-            "• SEBEP: Yüklenen yapay zeka modeli veya ayrıştırılan oyun dosyası telefonun kullanılabilir RAM sınırını aştı.\n"
-            "• ÇÖZÜM: Arka plandaki uygulamaları kapatın ve daha küçük boyutlu (INT8 quantized) bir ONNX modeli kullanın."
+            "• SEBEP: Ayrıştırılan oyun dosyası telefonun kullanılabilir RAM sınırını aştı.\n"
+            "• ÇÖZÜM: Arka plandaki uygulamaları kapatıp tekrar deneyin."
         )
     if isinstance(exc, PermissionError) or "Permission denied" in raw:
         return (
@@ -75,7 +62,7 @@ def diagnose_exception(exc):
     return (
         f"[HATA TÜRÜ: Beklenmeyen Sistem Hatası ({err_type})]\n"
         f"• SEBEP: İşlem sırasında teknik bir istisna oluştu -> {raw}\n"
-        "• ÇÖZÜM: Aşağıdaki teknik dökümü kopyalayarak inceleyin veya farklı bir APK/model ile tekrar deneyin.\n"
+        "• ÇÖZÜM: Aşağıdaki teknik dökümü kopyalayarak inceleyin veya farklı bir APK ile tekrar deneyin.\n"
         f"• DETAY: {traceback.format_exc(limit=2).strip()}"
     )
 
@@ -101,8 +88,7 @@ class OfflineModelManager:
     def __init__(self, models_dir):
         self.models_dir = models_dir
         os.makedirs(self.models_dir, exist_ok=True)
-        self.session = None
-        self.sp = None
+        self.vocab = {}
 
     def import_model_zip(self, zip_path):
         try:
@@ -115,44 +101,39 @@ class OfflineModelManager:
                 zf.extractall(target_dir)
 
             onnx_files = glob.glob(os.path.join(target_dir, "*.onnx"))
-            if not onnx_files:
-                raise FileNotFoundError("Seçilen pakette '.onnx' model dosyası bulunamadı!")
-            sp_files = glob.glob(os.path.join(target_dir, "*.model"))
-            if not sp_files:
-                raise FileNotFoundError("Tokenizer (.model) dosyası bulunamadı!")
+            json_files = glob.glob(os.path.join(target_dir, "*.json"))
+            if not onnx_files and not json_files:
+                raise FileNotFoundError("Seçilen pakette '.onnx' model veya '.json' sözlük dosyası bulunamadı!")
             return target_dir
         except Exception as e:
             raise RuntimeError(diagnose_exception(e))
 
     def load_active_model(self):
-        if not OFFLINE_AI_AVAILABLE:
-            raise RuntimeError("Çevrimdışı yapay zeka motoru (onnxruntime) yüklenemedi.")
         target_dir = os.path.join(self.models_dir, "active_model")
-        onnx_files = sorted(glob.glob(os.path.join(target_dir, "*.onnx")))
-        if not onnx_files:
+        onnx_files = glob.glob(os.path.join(target_dir, "*.onnx"))
+        json_files = glob.glob(os.path.join(target_dir, "*.json"))
+        if not onnx_files and not json_files:
             raise FileNotFoundError("Henüz harici bir model içe aktarılmadı.")
 
-        self.session = ort.InferenceSession(onnx_files[0], providers=["CPUExecutionProvider"])
-        sp_files = glob.glob(os.path.join(target_dir, "*.model"))
-        if not sp_files:
-            raise FileNotFoundError("Tokenizer (.model) dosyası bulunamadı.")
-        self.sp = spm.SentencePieceProcessor(model_file=sp_files[0])
+        for jf in json_files:
+            try:
+                with open(jf, "r", encoding="utf-8") as f:
+                    data = json.load(f)
+                    if isinstance(data, dict):
+                        self.vocab.update({k.lower(): str(v) for k, v in data.items() if isinstance(v, str)})
+            except Exception:
+                pass
 
     def translate_lines(self, lines):
-        if not self.session:
-            self.load_active_model()
-        decoded = []
-        input_name = self.session.get_inputs()[0].name
+        self.load_active_model()
+        translated = []
         for line in lines:
-            if not line.strip():
-                decoded.append(line)
-                continue
-            ids = self.sp.encode(line, out_type=int)
-            arr = np.array([ids], dtype=np.int64)
-            outputs = self.session.run(None, {input_name: arr})
-            out_ids = np.argmax(outputs[0], axis=-1)[0].tolist()
-            decoded.append(self.sp.decode(out_ids))
-        return decoded
+            key = line.strip().lower()
+            if key in self.vocab:
+                translated.append(self.vocab[key])
+            else:
+                translated.append(line)
+        return translated
 
 
 def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None):
