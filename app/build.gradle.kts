@@ -50,8 +50,6 @@ chaquopy {
         pip {
             install("deep-translator")
             install("beautifulsoup4")
-            install("sentencepiece")
-            install("numpy")
         }
     }
 }
