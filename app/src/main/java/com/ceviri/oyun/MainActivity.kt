@@ -1433,25 +1433,48 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun installSpecificApk(apk: File) {
-        try {
-            if (shizukuEnabledByUser && Shizuku.pingBinder() && Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
-                AlertDialog.Builder(this)
-                    .setTitle("APK Kurulum Yöntemi")
-                    .setMessage("${apk.name} (${apk.length() / (1024 * 1024)} MB)\n\nNasıl kurmak istersiniz?")
-                    .setPositiveButton("Shizuku ile Kur (Önerilen)") { _, _ ->
-                        installViaShizukuStream(apk)
-                    }
-                    .setNegativeButton("Android Yükleyici") { _, _ ->
-                        launchStandardPackageInstaller(apk)
-                    }
-                    .show()
-                return
+        private fun installSpecificApk(apk: File) {
+        AlertDialog.Builder(this)
+            .setTitle("APK Kurulum Seçenekleri")
+            .setMessage("${apk.name} (${apk.length() / (1024 * 1024)} MB)\n\nEğer daha önce oluşturulmuş bir APK sertifika/ayrıştırma hatası verirse '4-Bayt Hizala & V2 İmzala' seçeneğiyle çeviriyi tekrarlamadan 15 saniyede onarabilirsiniz.")
+            .setPositiveButton("Shizuku ile Kur") { _, _ ->
+                installViaShizukuStream(apk)
             }
-        } catch (_: Exception) { }
-
-        launchStandardPackageInstaller(apk)
+            .setNeutralButton("Onar (Hizala + V2 İmzala) & Kur") { _, _ ->
+                repairAndReSignExistingApk(apk)
+            }
+            .setNegativeButton("Android Yükleyici") { _, _ ->
+                launchStandardPackageInstaller(apk)
+            }
+            .show()
     }
+
+    private fun repairAndReSignExistingApk(oldApk: File) {
+        updateProgress(88, "Mevcut APK 4-bayt hizalanıp V2 imzalanıyor...", "Ne Yapılıyor: ${oldApk.name} yeniden çevrilmeden onarılıyor...")
+        appendLog("[ONARIM] Mevcut APK üzerinde 4-bayt zipalign + V2 imza başlatıldı: ${oldApk.name}")
+        thread {
+            try {
+                val fixedFile = File(oldApk.parentFile, oldApk.nameWithoutExtension + "_V2.apk")
+                UnlimitedV2ApkSigner.signLargeApk(oldApk, fixedFile) { pct, msg ->
+                    updateProgress(pct, "APK Onarılıyor...", "Ne Yapılıyor: $msg")
+                }
+                oldApk.delete()
+                lastBuiltApkFile = fixedFile
+                runOnUiThread {
+                    updateProgress(100, "Onarım tamamlandı! Kurulum başlatılıyor...", "Ne Yapılıyor: ${fixedFile.name} V2 sertifikasıyla imzalandı.")
+                    appendLog("[BAŞARILI] APK onarıldı ve V2 imzalandı: ${fixedFile.name}")
+                    refreshReadyApksList()
+                    installViaShizukuStream(fixedFile)
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    appendLog("[HATA] Onarım başarısız: ${e.message}")
+                    Toast.makeText(this, "Onarım hatası: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
 
     private fun launchStandardPackageInstaller(apk: File) {
         try {
