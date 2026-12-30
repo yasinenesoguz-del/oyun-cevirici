@@ -2,6 +2,7 @@ import os
 import re
 import glob
 import json
+import time
 import shutil
 import zipfile
 import sqlite3
@@ -93,6 +94,7 @@ COMMON_GAME_TERMS = {
     "afternoon": "Öğleden Sonra",
     "evening": "Akşam",
 }
+
 COMMON_ENGLISH_STARTERS = {
     "I", "The", "A", "An", "This", "That", "These", "Those", "It", "He", "She",
     "They", "We", "You", "My", "Your", "His", "Her", "Their", "Our", "In", "On",
@@ -171,39 +173,41 @@ def diagnose_exception(exc):
         return (
             "[HATA TÜRÜ: Model Seçilmedi]\n"
             "• SEBEP: 'Çevrimdışı Yerel AI' seçeneğini işaretlediniz ancak cihaz hafızasında henüz yüklü bir model yok.\n"
-            "• ÇÖZÜM: Önce 'Modeller' sekmesinden model ZIP dosyasını yükleyin veya 'Çevrimiçi Motor' seçin."
+            "• ÇÖZÜM: Önce 'Modeller' sekmesinden model ZIP dosyasını yükleyin veya alttaki butondan 'Çevrimiçi Motor'a geçin."
         )
     if "Desteklenmeyen APK yapısı" in raw:
         return (
             "[HATA TÜRÜ: Uyumsuz Oyun Motoru]\n"
-            "• SEBEP: Bu APK içinde Ren'Py ('assets/x-game') veya HTML/RPG Maker ('assets/www') klasörleri bulunamadı.\n"
-            "• ÇÖZÜM: Yalnızca Ren'Py veya HTML/Cordova/RPG Maker tabanlı APK dosyalarını seçin."
+            "• SEBEP: Bu APK içinde desteklenen motor klasörleri bulunamadı.\n"
+            "• ÇÖZÜM: Desteklenenler: Ren'Py, HTML/RPG Maker MV-MZ, TyranoScript, Kirikiri (.xp3), RPG Maker XP/VX/Ace."
         )
     if "Connection" in err_type or "Timeout" in err_type or "Max retries" in raw or "NameResolutionError" in raw:
         return (
             f"[HATA TÜRÜ: İnternet Bağlantı Sorunu ({err_type})]\n"
             "• SEBEP: Çevrimiçi çeviri sunucusuna ulaşılamadı veya bağlantınız işlem sırasında koptu.\n"
-            "• ÇÖZÜM: İnternet bağlantınızı kontrol edip tekrar deneyin."
+            "• ÇÖZÜM: O ana kadar çevrilen satırlar SQLite önbelleğine kaydedildi; alttaki butondan kaldığınız yerden devam edin."
         )
-    if isinstance(exc, MemoryError) or "OutOfMemory" in raw:
+    if isinstance(exc, MemoryError) or "OutOfMemory" in raw or "No space" in raw or "ENOSPC" in raw:
         return (
-            "[HATA TÜRÜ: Yetersiz RAM Belleği]\n"
-            "• SEBEP: Ayrıştırılan oyun dosyası telefonun kullanılabilir RAM sınırını aştı.\n"
-            "• ÇÖZÜM: Arka plandaki uygulamaları kapatıp tekrar deneyin."
+            "[HATA TÜRÜ: Yetersiz RAM veya Depolama Belleği]\n"
+            "• SEBEP: Büyük boyutlu oyun dosyası çıkartılırken telefon belleği veya geçici alan doldu.\n"
+            "• ÇÖZÜM: Alttaki 'Artıkları Temizle ve Harici Diske Taşı' butonuna basarak devam edin."
         )
     if isinstance(exc, PermissionError) or "Permission denied" in raw:
         return (
             "[HATA TÜRÜ: Depolama İzin Hatası]\n"
             "• SEBEP: Uygulamanın geçici çalışma klasörüne veya hedef APK dizinine yazma izni engellendi.\n"
-            "• ÇÖZÜM: Sistem sekmesinden 'Tüm Dosyalara Erişim' iznini onaylayın."
+            "• ÇÖZÜM: Üstteki 'Depolama: İzin Ver' butonundan 'Tüm Dosyalara Erişim' iznini onaylayın."
         )
 
     return (
         f"[HATA TÜRÜ: Beklenmeyen Sistem Hatası ({err_type})]\n"
         f"• SEBEP: İşlem sırasında teknik bir istisna oluştu -> {raw}\n"
-        "• ÇÖZÜM: Aşağıdaki teknik dökümü kopyalayarak inceleyin veya farklı bir APK ile tekrar deneyin.\n"
+        "• ÇÖZÜM: Alttaki 'Otomatik Onar ve Tekrar Dene' butonuna basın veya teknik dökümü inceleyin.\n"
         f"• DETAY: {traceback.format_exc(limit=2).strip()}"
     )
+
+
 class TagAndNameProtector:
     def __init__(self, extra_names=None):
         self.tag_pattern = re.compile(r'(\[[^\[\]]+\]|\{[^{}]+\}|<[^>]+>|\\n|\\r|\\t|%[sdif])')
@@ -324,6 +328,7 @@ class OfflineModelManager:
         if self.vocab:
             self.unk_id = self.vocab.get("<unk>", 1)
             self.max_piece_len = min(20, max((len(k) for k in self.vocab.keys()), default=16))
+
     def _encode_text(self, text):
         normalized = "▁" + re.sub(r"\s+", "▁", text.strip())
         ids = []
@@ -418,7 +423,8 @@ class OfflineModelManager:
         return results
 
     def translate_lines(self, lines):
-        self.load_active_model()
+        if not self.encoder_path and not self.simple_dict:
+            self.load_active_model()
         if self.encoder_path and self.decoder_path and self.vocab:
             return self._run_onnx_translate(lines)
 
@@ -430,29 +436,45 @@ class OfflineModelManager:
             else:
                 translated.append(line)
         return translated
-def _translate_online_batch(batch_items):
-    """25 satırlık paketi tek HTTP isteğiyle çevirir; ayrıştırılamazsa tekli yedek moda düşer."""
+def _emit_progress(log_cb, pct, title, detail=""):
+    if log_cb is None:
+        return
+    try:
+        log_cb.onProgress(int(pct), str(title), str(detail))
+    except Exception:
+        pass
+
+
+def _translate_online_batch_resilient(batch_items):
     translator = GoogleTranslator(source='auto', target='tr')
     sep = "\n|||S|||\n"
     joined = sep.join(item[1] for item in batch_items)
     results = {}
 
-    try:
-        if len(joined) <= 4500:
-            res = translator.translate(joined)
-            parts = [p.strip() for p in re.split(r'\|\|\|\s*S\s*\|\|\|', res)]
-            if len(parts) == len(batch_items):
-                for (orig, _), tr_text in zip(batch_items, parts):
-                    results[orig] = tr_text if tr_text else orig
-                return results
-    except Exception:
-        pass
+    for attempt in range(3):
+        try:
+            if len(joined) <= 4500:
+                res = translator.translate(joined)
+                parts = [p.strip() for p in re.split(r'\|\|\|\s*S\s*\|\|\|', res)]
+                if len(parts) == len(batch_items):
+                    for (orig, _), tr_text in zip(batch_items, parts):
+                        results[orig] = tr_text if tr_text else orig
+                    return results
+            break
+        except Exception:
+            time.sleep(1.5 * (attempt + 1))
 
     for orig, masked in batch_items:
-        try:
-            r = translator.translate(masked)
-            results[orig] = r if r else masked
-        except Exception:
+        done = False
+        for attempt in range(2):
+            try:
+                r = translator.translate(masked)
+                results[orig] = r if r else masked
+                done = True
+                break
+            except Exception:
+                time.sleep(1.0)
+        if not done:
             results[orig] = masked
     return results
 
@@ -463,6 +485,13 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
 
     db_path = os.path.join(os.path.dirname(models_dir), "translation_memory.db")
     tm_db = TranslationMemoryDB(db_path)
+
+    _emit_progress(
+        log_cb,
+        29,
+        "Karakter isimleri ve kod etiketleri taranıyor...",
+        f"Ne Yapılıyor: {len(lines)} satır içindeki özel karakter adları ve oyun içi değişkenler korunuyor."
+    )
 
     detected_names = set()
     for ln in lines:
@@ -490,6 +519,15 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
             new_pairs[u_line] = tr_term
             continue
         to_translate.append(u_line)
+
+    total_new = len(to_translate)
+    cached_count = len(unique_lines) - total_new
+    _emit_progress(
+        log_cb,
+        31,
+        f"Metin havuzu hazırlandı ({total_new} yeni cümle)",
+        f"Ne Yapılıyor: {cached_count} kalıp/önceki çeviri hafızadan çekildi; {total_new} yeni cümle çeviri kuyruğuna alındı."
+    )
     if to_translate:
         masked_items = []
         tokens_map = {}
@@ -499,22 +537,70 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
             tokens_map[orig] = toks
 
         if mode == "offline":
+            _emit_progress(
+                log_cb,
+                32,
+                "Çevrimdışı yapay zeka beyni belleğe yükleniyor...",
+                "Ne Yapılıyor: ONNX encoder/decoder ağı ve Türkçe sözlük tabloları hazırlanıyor."
+            )
             manager = OfflineModelManager(models_dir)
-            raw_list = manager.translate_lines([m for _, m in masked_items])
-            for (orig, _), raw_tr in zip(masked_items, raw_list):
-                final_tr = protector.unmask(raw_tr, tokens_map[orig])
-                cached_map[orig] = final_tr
-                new_pairs[orig] = final_tr
+            manager.load_active_model()
+            chunk_size = 8
+            completed = 0
+            for i in range(0, len(masked_items), chunk_size):
+                chunk = masked_items[i:i + chunk_size]
+                try:
+                    raw_list = manager.translate_lines([m for _, m in chunk])
+                except Exception:
+                    raw_list = []
+                    for _, m_single in chunk:
+                        try:
+                            raw_list.extend(manager.translate_lines([m_single[:220]]))
+                        except Exception:
+                            raw_list.append(m_single)
+
+                for (orig, _), raw_tr in zip(chunk, raw_list):
+                    final_tr = protector.unmask(raw_tr, tokens_map[orig])
+                    cached_map[orig] = final_tr
+                    new_pairs[orig] = final_tr
+
+                completed += len(chunk)
+                tm_db.save_many(new_pairs)
+                new_pairs.clear()
+                pct = 32 + int((completed / max(1, total_new)) * 50)
+                sample_tr = cached_map[chunk[-1][0]][:55]
+                _emit_progress(
+                    log_cb,
+                    pct,
+                    f"Yerel AI Çeviriyor: {completed} / {total_new}",
+                    f"Ne Yapılıyor: Cihaz işlemcisinde nöral çeviri yapılıyor ve SQLite'a kaydediliyor.\nSon Çeviri: \"{sample_tr}\""
+                )
         else:
             batches = [masked_items[i:i + 25] for i in range(0, len(masked_items), 25)]
+            completed = 0
             with ThreadPoolExecutor(max_workers=5) as pool:
-                futures = [pool.submit(_translate_online_batch, b) for b in batches]
+                futures = {pool.submit(_translate_online_batch_resilient, b): b for b in batches}
                 for fut in as_completed(futures):
+                    batch = futures[fut]
                     batch_res = fut.result()
                     for orig, raw_tr in batch_res.items():
                         final_tr = protector.unmask(raw_tr, tokens_map[orig])
                         cached_map[orig] = final_tr
                         new_pairs[orig] = final_tr
+
+                    completed += len(batch)
+                    if len(new_pairs) >= 50:
+                        tm_db.save_many(new_pairs)
+                        new_pairs.clear()
+
+                    pct = 32 + int((completed / max(1, total_new)) * 50)
+                    sample_tr = cached_map.get(batch[-1][0], "")[:55]
+                    _emit_progress(
+                        log_cb,
+                        pct,
+                        f"Çevrimiçi Çevriliyor: {completed} / {total_new}",
+                        f"Ne Yapılıyor: 5 paralel kanal ile cümleler çevrilip etiketler geri yerleştiriliyor.\nSon Çeviri: \"{sample_tr}\""
+                    )
 
         tm_db.save_many(new_pairs)
 
@@ -525,11 +611,36 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
 def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/data/local/tmp/ceviri_work", models_dir="/sdcard/OyunCevirici/models", log_cb=None):
     try:
         if os.path.exists(work_dir):
-            shutil.rmtree(work_dir)
+            shutil.rmtree(work_dir, ignore_errors=True)
         os.makedirs(work_dir, exist_ok=True)
 
+        _emit_progress(
+            log_cb,
+            2,
+            "APK paketi açılıyor...",
+            f"Ne Yapılıyor: {os.path.basename(apk_path)} arşivinin içindekiler listesi okunuyor."
+        )
         with zipfile.ZipFile(apk_path, 'r') as zf:
-            zf.extractall(work_dir)
+            members = zf.infolist()
+            total_files = max(1, len(members))
+            for idx, member in enumerate(members, start=1):
+                zf.extract(member, work_dir)
+                if idx % 100 == 0 or idx == total_files:
+                    pct = 2 + int((idx / total_files) * 23)
+                    short_name = member.filename[-44:]
+                    _emit_progress(
+                        log_cb,
+                        pct,
+                        f"APK çıkartılıyor: {idx} / {total_files} dosya",
+                        f"Ne Yapılıyor: Oyun kaynakları geçici klasöre açılıyor ({short_name})."
+                    )
+
+        _emit_progress(
+            log_cb,
+            26,
+            "Oyun motoru algılanıyor...",
+            "Ne Yapılıyor: Klasör yapısı taranarak Ren'Py, HTML, RPG Maker veya Kirikiri motoru aranıyor."
+        )
 
         renpy_dir = os.path.join(work_dir, "assets", "x-game")
         www_dir = os.path.join(work_dir, "assets", "www")
@@ -539,16 +650,42 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
 
         if os.path.exists(renpy_dir):
             engine = "Ren'Py"
+            _emit_progress(
+                log_cb,
+                28,
+                "Motor bulundu: Ren'Py",
+                "Ne Yapılıyor: assets/x-game altındaki .rpy ve derlenmiş .rpyc senaryo dosyaları açılıyor."
+            )
             process_renpy_game(renpy_dir, translator_fn)
         elif os.path.exists(www_dir):
-            engine = "HTML / RPG Maker"
-            process_html_game(www_dir, translator_fn)
+            _emit_progress(
+                log_cb,
+                28,
+                "Motor bulundu: HTML / RPG Maker / Tyrano",
+                "Ne Yapılıyor: assets/www altındaki diyalog JSON, HTML ve .ks sahne dosyaları okunuyor."
+            )
+            engine = process_html_game(www_dir, translator_fn)
         else:
-            raise ValueError("Desteklenmeyen APK yapısı! Yalnızca Ren'Py ve HTML tabanlı oyunlar desteklenir.")
-            
+            classic_engine = detect_and_process_classic_engines(work_dir, translator_fn)
+            if classic_engine:
+                engine = classic_engine
+            else:
+                raise ValueError("Desteklenmeyen APK yapısı! Desteklenenler: Ren'Py, HTML/RPG Maker MV-MZ, TyranoScript, Kirikiri (.xp3), RPG Maker XP/VX/Ace.")
 
+        _emit_progress(
+            log_cb,
+            83,
+            f"{engine} yeniden paketleniyor...",
+            "Ne Yapılıyor: Türkçeleştirilen senaryo dosyaları yeni APK arşivi içine sıkıştırılıyor."
+        )
         repack_and_sign_apk(work_dir, output_apk_path)
         shutil.rmtree(work_dir, ignore_errors=True)
+        _emit_progress(
+            log_cb,
+            87,
+            "Paketleme bitti, imzaya geçiliyor...",
+            "Ne Yapılıyor: Geçici çalışma dosyaları temizlendi; Android güvenlik sertifikası hazırlanıyor."
+        )
         return f"{engine} oyunu başarıyla Türkçeleştirildi."
     except Exception as e:
         shutil.rmtree(work_dir, ignore_errors=True)
