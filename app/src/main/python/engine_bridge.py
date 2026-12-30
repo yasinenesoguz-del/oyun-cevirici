@@ -4,14 +4,153 @@ import glob
 import json
 import shutil
 import zipfile
+import sqlite3
+import hashlib
 import traceback
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from deep_translator import GoogleTranslator
 
 from renpy_handler import process_renpy_game
 from html_handler import process_html_game
 from apk_signer import repack_and_sign_apk
 
+COMMON_GAME_TERMS = {
+    "continue": "Devam Et",
+    "new game": "Yeni Oyun",
+    "load": "Yükle",
+    "load game": "Oyun Yükle",
+    "save": "Kaydet",
+    "save game": "Oyunu Kaydet",
+    "quick save": "Hızlı Kaydet",
+    "quick load": "Hızlı Yükle",
+    "auto": "Otomatik",
+    "skip": "Atla",
+    "history": "Geçmiş",
+    "backlog": "Diyalog Geçmişi",
+    "settings": "Ayarlar",
+    "preferences": "Tercihler",
+    "options": "Seçenekler",
+    "controls": "Kontroller",
+    "audio": "Ses",
+    "music": "Müzik",
+    "sound": "Ses Efektleri",
+    "voice": "Seslendirme",
+    "volume": "Ses Düzeyi",
+    "display": "Görüntü",
+    "fullscreen": "Tam Ekran",
+    "windowed": "Pencereli",
+    "language": "Dil",
+    "gallery": "Galeri",
+    "extras": "Ekstralar",
+    "credits": "Emeği Geçenler",
+    "help": "Yardım",
+    "about": "Hakkında",
+    "main menu": "Ana Menü",
+    "return": "Geri Dön",
+    "back": "Geri",
+    "next": "İleri",
+    "close": "Kapat",
+    "cancel": "İptal",
+    "confirm": "Onayla",
+    "ok": "Tamam",
+    "yes": "Evet",
+    "no": "Hayır",
+    "exit": "Çıkış",
+    "quit": "Oyundan Çık",
+    "quit game": "Oyundan Çık",
+    "pause": "Duraklat",
+    "resume": "Sürdür",
+    "restart": "Yeniden Başlat",
+    "retry": "Tekrar Dene",
+    "inventory": "Envanter",
+    "items": "Eşyalar",
+    "equipment": "Ekipman",
+    "skills": "Yetenekler",
+    "status": "Durum",
+    "stats": "İstatistikler",
+    "map": "Harita",
+    "quests": "Görevler",
+    "journal": "Günlük",
+    "shop": "Mağaza",
+    "buy": "Satın Al",
+    "sell": "Sat",
+    "use": "Kullan",
+    "equip": "Kuşan",
+    "drop": "Bırak",
+    "locked": "Kilitli",
+    "unlocked": "Kilidi Açık",
+    "loading...": "Yükleniyor...",
+    "please wait...": "Lütfen bekleyin...",
+    "game over": "Oyun Bitti",
+    "victory": "Zafer",
+    "defeat": "Yenilgi",
+    "chapter": "Bölüm",
+    "episode": "Kısım",
+    "day": "Gün",
+    "night": "Gece",
+    "morning": "Sabah",
+    "afternoon": "Öğleden Sonra",
+    "evening": "Akşam",
+}
 
+COMMON_ENGLISH_STARTERS = {
+    "I", "The", "A", "An", "This", "That", "These", "Those", "It", "He", "She",
+    "They", "We", "You", "My", "Your", "His", "Her", "Their", "Our", "In", "On",
+    "At", "To", "For", "With", "By", "From", "Of", "As", "If", "When", "Where",
+    "Why", "How", "What", "Who", "Which", "Yes", "No", "Oh", "Ah", "Hey", "Well",
+    "Now", "Then", "Here", "There", "Please", "Thank", "Thanks", "Sorry", "Wait",
+    "Stop", "Look", "Come", "Go", "Let", "Do", "Did", "Does", "Have", "Has", "Had",
+    "Can", "Could", "Will", "Would", "Should", "Must", "May", "Might", "Are", "Is",
+    "Was", "Were", "Be", "Been", "Not", "Never", "Always", "Just", "Only", "Even",
+    "Still", "Already", "Maybe", "Perhaps", "Really", "Very", "So", "Too", "More",
+    "Most", "Some", "Any", "All", "Every", "Each", "Both", "Few", "Many", "Much",
+    "One", "Two", "Three", "First", "Last", "Next", "New", "Old", "Good", "Bad",
+    "Great", "Little", "Big", "Right", "Left", "Up", "Down", "Out", "Off", "Over",
+    "Under", "Again", "Back", "Away", "Home", "Time", "Day", "Night", "Way", "Man",
+    "Woman", "Girl", "Boy", "People", "Life", "World", "Game", "Chapter", "Episode",
+    "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday",
+    "January", "February", "March", "April", "June", "July", "August", "September",
+    "October", "November", "December", "Mr", "Mrs", "Ms", "Dr", "Sir", "Madam", "Miss"
+}
+
+
+class TranslationMemoryDB:
+    def __init__(self, db_path):
+        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        self.conn = sqlite3.connect(db_path, check_same_thread=False)
+        self.conn.execute(
+            "CREATE TABLE IF NOT EXISTS translations (src_hash TEXT PRIMARY KEY, src TEXT, dst TEXT)"
+        )
+        self.conn.commit()
+
+    def _hash(self, text):
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def get_many(self, texts):
+        found = {}
+        for t in texts:
+            h = self._hash(t)
+            cur = self.conn.execute("SELECT dst FROM translations WHERE src_hash = ?", (h,))
+            row = cur.fetchone()
+            if row:
+                found[t] = row[0]
+        return found
+
+    def save_many(self, pairs):
+        if not pairs:
+            return
+        rows = [(self._hash(s), s, d) for s, d in pairs.items() if s and d]
+        self.conn.executemany(
+            "INSERT OR REPLACE INTO translations (src_hash, src, dst) VALUES (?, ?, ?)",
+            rows
+        )
+        self.conn.commit()
+
+    def close(self):
+        try:
+            self.conn.close()
+        except Exception:
+            pass
 def diagnose_exception(exc):
     raw = str(exc)
     err_type = type(exc).__name__
@@ -24,20 +163,20 @@ def diagnose_exception(exc):
         )
     if ".onnx" in raw or "sözlük" in raw.lower():
         return (
-            f"[HATA TÜRÜ: Eksik Çevrimdışı Model Dosyası]\n"
+            "[HATA TÜRÜ: Eksik Çevrimdışı Model Dosyası]\n"
             "• SEBEP: İçe aktarılan ZIP paketinin ana dizininde '.onnx' model dosyası veya '.json' sözlük dosyası bulunamadı.\n"
             "• ÇÖZÜM: Model dosyalarını bir alt klasörün içine koymadan doğrudan ZIP'in kök dizinine sıkıştırıp tekrar yükleyin."
         )
     if "Henüz harici bir model" in raw:
         return (
-            f"[HATA TÜRÜ: Model Seçilmedi]\n"
+            "[HATA TÜRÜ: Model Seçilmedi]\n"
             "• SEBEP: 'Çevrimdışı Yerel AI' seçeneğini işaretlediniz ancak cihaz hafızasında henüz yüklü bir model yok.\n"
-            "• ÇÖZÜM: Önce '2. Harici Yapay Zeka Modeli İçe Aktar' butonundan model ZIP dosyasını yükleyin veya 'Çevrimiçi Motor' seçeneğini kullanın."
+            "• ÇÖZÜM: Önce 'Modeller' sekmesinden model ZIP dosyasını yükleyin veya 'Çevrimiçi Motor' seçin."
         )
     if "Desteklenmeyen APK yapısı" in raw:
         return (
-            f"[HATA TÜRÜ: Uyumsuz Oyun Motoru]\n"
-            "• SEBEP: Bu APK içinde Ren'Py ('assets/x-game') veya HTML/RPG Maker ('assets/www') klasörleri bulunamadı. Oyun Unity (libil2cpp.so) veya Unreal Engine ile yapılmış olabilir.\n"
+            "[HATA TÜRÜ: Uyumsuz Oyun Motoru]\n"
+            "• SEBEP: Bu APK içinde Ren'Py ('assets/x-game') veya HTML/RPG Maker ('assets/www') klasörleri bulunamadı.\n"
             "• ÇÖZÜM: Yalnızca Ren'Py veya HTML/Cordova/RPG Maker tabanlı APK dosyalarını seçin."
         )
     if "Connection" in err_type or "Timeout" in err_type or "Max retries" in raw or "NameResolutionError" in raw:
@@ -48,15 +187,15 @@ def diagnose_exception(exc):
         )
     if isinstance(exc, MemoryError) or "OutOfMemory" in raw:
         return (
-            f"[HATA TÜRÜ: Yetersiz RAM Belleği]\n"
+            "[HATA TÜRÜ: Yetersiz RAM Belleği]\n"
             "• SEBEP: Ayrıştırılan oyun dosyası telefonun kullanılabilir RAM sınırını aştı.\n"
             "• ÇÖZÜM: Arka plandaki uygulamaları kapatıp tekrar deneyin."
         )
     if isinstance(exc, PermissionError) or "Permission denied" in raw:
         return (
-            f"[HATA TÜRÜ: Depolama İzin Hatası]\n"
+            "[HATA TÜRÜ: Depolama İzin Hatası]\n"
             "• SEBEP: Uygulamanın geçici çalışma klasörüne veya hedef APK dizinine yazma izni engellendi.\n"
-            "• ÇÖZÜM: Telefon Ayarları > Uygulamalar > Red Game Translate > İzinler bölümünden depolama iznini onaylayın."
+            "• ÇÖZÜM: Sistem sekmesinden 'Tüm Dosyalara Erişim' iznini onaylayın."
         )
 
     return (
@@ -67,23 +206,47 @@ def diagnose_exception(exc):
     )
 
 
-class TagProtector:
-    def __init__(self):
-        self.pattern = re.compile(r'(\[[^\]]+\]|\{[^\}]+\}|<[^>]+>|\\n|\\r|\\t|%[sdif])')
+class TagAndNameProtector:
+    def __init__(self, extra_names=None):
+        self.tag_pattern = re.compile(r'(\[[^\[\]]+\]|\{[^{}]+\}|<[^>]+>|\\n|\\r|\\t|%[sdif])')
+        self.extra_names = set(extra_names or [])
+
+    def _mask_proper_nouns(self, text, tokens):
+        # 1) Kullanıcı veya karakter listesindeki özel isimleri koru
+        for name in sorted(self.extra_names, key=len, reverse=True):
+            if len(name) >= 2:
+                pat = re.compile(rf'\b{re.escape(name)}\b')
+                def _rep_known(m):
+                    tokens.append(m.group(0))
+                    return f" __XTAG{len(tokens)-1}__ "
+                text = pat.sub(_rep_known, text)
+
+        # 2) Cümle ortasında büyük harfle başlayan özel isimleri koru (ör. Elena, Marcus)
+        word_pat = re.compile(r'(?<=[a-z,;:\s"\'])\b([A-Z][a-z]{2,})\b')
+        def _rep_cap(m):
+            w = m.group(1)
+            if w in COMMON_ENGLISH_STARTERS or w.lower() in COMMON_GAME_TERMS:
+                return w
+            tokens.append(w)
+            return f" __XTAG{len(tokens)-1}__ "
+
+        return word_pat.sub(_rep_cap, text)
 
     def mask(self, text):
-        tags = []
+        tokens = []
+
         def replacer(match):
-            tags.append(match.group(0))
-            return f" __XTAG{len(tags)-1}__ "
-        return self.pattern.sub(replacer, text), tags
+            tokens.append(match.group(0))
+            return f" __XTAG{len(tokens)-1}__ "
 
-    def unmask(self, text, tags):
-        for i, tag in enumerate(tags):
-            text = re.sub(rf'\s*__XTAG{i}__\s*', tag, text)
+        masked = self.tag_pattern.sub(replacer, text)
+        masked = self._mask_proper_nouns(masked, tokens)
+        return masked, tokens
+
+    def unmask(self, text, tokens):
+        for i, tok in enumerate(tokens):
+            text = re.sub(rf'\s*__XTAG{i}__\s*', tok, text)
         return text.strip()
-
-
 class OfflineModelManager:
     def __init__(self, models_dir):
         self.models_dir = models_dir
@@ -92,7 +255,10 @@ class OfflineModelManager:
 
     def import_model_zip(self, zip_path):
         try:
-            target_dir = os.path.join(self.models_dir, "active_model")
+            base_name = os.path.splitext(os.path.basename(zip_path))[0]
+            if base_name == "imported_model":
+                base_name = "active_model"
+            target_dir = os.path.join(self.models_dir, base_name)
             if os.path.exists(target_dir):
                 shutil.rmtree(target_dir)
             os.makedirs(target_dir, exist_ok=True)
@@ -100,8 +266,8 @@ class OfflineModelManager:
             with zipfile.ZipFile(zip_path, 'r') as zf:
                 zf.extractall(target_dir)
 
-            onnx_files = glob.glob(os.path.join(target_dir, "*.onnx"))
-            json_files = glob.glob(os.path.join(target_dir, "*.json"))
+            onnx_files = glob.glob(os.path.join(target_dir, "**", "*.onnx"), recursive=True)
+            json_files = glob.glob(os.path.join(target_dir, "**", "*.json"), recursive=True)
             if not onnx_files and not json_files:
                 raise FileNotFoundError("Seçilen pakette '.onnx' model veya '.json' sözlük dosyası bulunamadı!")
             return target_dir
@@ -109,9 +275,8 @@ class OfflineModelManager:
             raise RuntimeError(diagnose_exception(e))
 
     def load_active_model(self):
-        target_dir = os.path.join(self.models_dir, "active_model")
-        onnx_files = glob.glob(os.path.join(target_dir, "*.onnx"))
-        json_files = glob.glob(os.path.join(target_dir, "*.json"))
+        onnx_files = glob.glob(os.path.join(self.models_dir, "**", "*.onnx"), recursive=True)
+        json_files = glob.glob(os.path.join(self.models_dir, "**", "*.json"), recursive=True)
         if not onnx_files and not json_files:
             raise FileNotFoundError("Henüz harici bir model içe aktarılmadı.")
 
@@ -119,8 +284,8 @@ class OfflineModelManager:
             try:
                 with open(jf, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                    if isinstance(data, dict):
-                        self.vocab.update({k.lower(): str(v) for k, v in data.items() if isinstance(v, str)})
+                if isinstance(data, dict):
+                    self.vocab.update({k.lower(): str(v) for k, v in data.items() if isinstance(v, str)})
             except Exception:
                 pass
 
@@ -136,38 +301,98 @@ class OfflineModelManager:
         return translated
 
 
+def _translate_online_batch(batch_items):
+    """25 satırlık paketi tek HTTP isteğiyle çevirir; ayrıştırılamazsa tekli yedek moda düşer."""
+    translator = GoogleTranslator(source='auto', target='tr')
+    sep = "\n|||S|||\n"
+    joined = sep.join(item[1] for item in batch_items)
+    results = {}
+
+    try:
+        if len(joined) <= 4500:
+            res = translator.translate(joined)
+            parts = [p.strip() for p in re.split(r'\|\|\|\s*S\s*\|\|\|', res)]
+            if len(parts) == len(batch_items):
+                for (orig, _), tr_text in zip(batch_items, parts):
+                    results[orig] = tr_text if tr_text else orig
+                return results
+    except Exception:
+        pass
+
+    for orig, masked in batch_items:
+        try:
+            r = translator.translate(masked)
+            results[orig] = r if r else masked
+        except Exception:
+            results[orig] = masked
+    return results
+
+
 def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None):
-    protector = TagProtector()
-    masked_lines = []
-    tags_list = []
+    if not lines:
+        return []
 
-    for line in lines:
-        m, t = protector.mask(line)
-        masked_lines.append(m)
-        tags_list.append(t)
+    db_path = os.path.join(os.path.dirname(models_dir), "translation_memory.db")
+    tm_db = TranslationMemoryDB(db_path)
 
-    translated_raw = []
-    failed_chunks = 0
+    # Ren'Py karakter tanımlarındaki özel isimleri otomatik topla
+    detected_names = set()
+    for ln in lines:
+        for m in re.findall(r'Character\s*\(\s*["\']([A-Z][a-zA-Z0-9_-]{1,20})["\']', ln):
+            detected_names.add(m)
 
-    if mode == "offline":
-        manager = OfflineModelManager(models_dir)
-        translated_raw = manager.translate_lines(masked_lines)
-    else:
-        online_tr = GoogleTranslator(source='auto', target='tr')
-        for i, m_line in enumerate(masked_lines):
-            if not m_line.strip():
-                translated_raw.append(m_line)
-                continue
-            try:
-                res = online_tr.translate(m_line)
-                translated_raw.append(res if res else m_line)
-            except Exception as e:
-                failed_chunks += 1
-                translated_raw.append(m_line)
-                if failed_chunks <= 3 and log_cb:
-                    log_cb(f"[UYARI] Satır {i+1} çevrilemedi (Sebep: {type(e).__name__} - orijinal metin korundu).")
+    protector = TagAndNameProtector(extra_names=detected_names)
+    unique_lines = list(dict.fromkeys(lines))
+    cached_map = tm_db.get_many(unique_lines)
 
-    return [protector.unmask(tr, tags) for tr, tags in zip(translated_raw, tags_list)]
+    to_translate = []
+    new_pairs = {}
+
+    for u_line in unique_lines:
+        if u_line in cached_map:
+            continue
+        stripped = u_line.strip()
+        if not stripped:
+            cached_map[u_line] = u_line
+            continue
+        low = stripped.lower()
+        if low in COMMON_GAME_TERMS:
+            tr_term = COMMON_GAME_TERMS[low]
+            cached_map[u_line] = tr_term
+            new_pairs[u_line] = tr_term
+            continue
+        to_translate.append(u_line)
+
+    if to_translate:
+        masked_items = []
+        tokens_map = {}
+        for orig in to_translate:
+            m_text, toks = protector.mask(orig)
+            masked_items.append((orig, m_text))
+            tokens_map[orig] = toks
+
+        if mode == "offline":
+            manager = OfflineModelManager(models_dir)
+            raw_list = manager.translate_lines([m for _, m in masked_items])
+            for (orig, _), raw_tr in zip(masked_items, raw_list):
+                final_tr = protector.unmask(raw_tr, tokens_map[orig])
+                cached_map[orig] = final_tr
+                new_pairs[orig] = final_tr
+        else:
+            batches = [masked_items[i:i + 25] for i in range(0, len(masked_items), 25)]
+            with ThreadPoolExecutor(max_workers=5) as pool:
+                futures = [pool.submit(_translate_online_batch, b) for b in batches]
+                for fut in as_completed(futures):
+                    batch_res = fut.result()
+                    for orig, raw_tr in batch_res.items():
+                        final_tr = protector.unmask(raw_tr, tokens_map[orig])
+                        cached_map[orig] = final_tr
+                        new_pairs[orig] = final_tr
+
+        tm_db.save_many(new_pairs)
+
+    tm_db.close()
+    return [cached_map.get(ln, ln) for ln in lines]
 
 
 def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/data/local/tmp/ceviri_work", models_dir="/sdcard/OyunCevirici/models", log_cb=None):
