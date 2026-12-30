@@ -24,6 +24,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.concurrent.thread
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Environment
+import android.provider.Settings
+import rikka.shizuku.Shizuku
 
 class MainActivity : AppCompatActivity() {
 
@@ -325,6 +331,9 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootScroll)
 
         applyTheme()
+           checkAllFilesPermission()
+        requestShizukuPermissionIfAvailable()
+        
     }
 
     private fun makeRoundedCard(fillHex: String, strokeHex: String, radiusDp: Float = 24f): GradientDrawable {
@@ -503,4 +512,39 @@ class MainActivity : AppCompatActivity() {
             )
         }
     }
+    private fun checkAllFilesPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (!Environment.isExternalStorageManager()) {
+                appendLog("[İZİN] Tüm dosyalara erişim izni kapalı. Ayarlar ekranı açılıyor...")
+                try {
+                    val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                        data = Uri.parse("package:$packageName")
+                    }
+                    startActivity(intent)
+                } catch (e: Exception) {
+                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
+            } else {
+                appendLog("[SİSTEM] Tüm dosyalara erişim izni aktif.")
+            }
+        }
+    }
+
+    private fun requestShizukuPermissionIfAvailable() {
+        try {
+            if (Shizuku.pingBinder()) {
+                if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) {
+                    appendLog("[SHIZUKU] Bağlantı aktif ve yetki onaylı (Android/data erişimi açık).")
+                } else {
+                    appendLog("[SHIZUKU] Shizuku servisi algılandı, yetki onayı isteniyor...")
+                    Shizuku.requestPermission(1001)
+                }
+            } else {
+                appendLog("[SHIZUKU] Arka planda çalışan Shizuku servisi bulunamadı (isteğe bağlı).")
+            }
+        } catch (e: Exception) {
+            appendLog("[SHIZUKU] Kontrol uyarısı: ${e.message}")
+        }
+    }
+
 }
