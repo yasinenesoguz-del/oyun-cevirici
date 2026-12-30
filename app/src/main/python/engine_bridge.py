@@ -12,6 +12,7 @@ from deep_translator import GoogleTranslator
 
 from renpy_handler import process_renpy_game
 from html_handler import process_html_game
+from classic_engines_handler import detect_and_process_classic_engines
 from apk_signer import repack_and_sign_apk
 
 COMMON_GAME_TERMS = {
@@ -544,6 +545,7 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             process_html_game(www_dir, translator_fn)
         else:
             raise ValueError("Desteklenmeyen APK yapısı! Yalnızca Ren'Py ve HTML tabanlı oyunlar desteklenir.")
+            
 
         repack_and_sign_apk(work_dir, output_apk_path)
         shutil.rmtree(work_dir, ignore_errors=True)
