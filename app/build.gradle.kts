@@ -39,9 +39,6 @@ chaquopy {
         pip {
             install("deep-translator")
             install("beautifulsoup4")
-            install("sentencepiece")
-            install("onnxruntime")
-            install("numpy")
         }
     }
 }
@@ -52,4 +49,5 @@ dependencies {
     implementation("com.google.android.material:material:1.12.0")
     implementation("com.android.tools.build:apksig:8.5.1")
     implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.2")
 }
