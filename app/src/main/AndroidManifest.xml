@@ -9,7 +9,9 @@
 
     <application
         android:allowBackup="true"
-        android:label="Oyun Türkçe Çevirici"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="Red Game Translate"
         android:supportsRtl="true"
         android:theme="@style/Theme.Material3.DayNight.NoActionBar">
         <activity
