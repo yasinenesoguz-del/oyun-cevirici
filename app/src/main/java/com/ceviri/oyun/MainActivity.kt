@@ -74,7 +74,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val title = TextView(this).apply {
-            text = "Ren'Py & HTML APK Türkçe Çevirici"
+            text = "Red Game Translate"
             textSize = 20f
             setPadding(0, 0, 0, 32)
         }
