@@ -148,11 +148,18 @@ class MainActivity : AppCompatActivity() {
         }
 
         val appIconView = ImageView(this).apply {
-            setImageResource(R.mipmap.ic_launcher)
+            setImageResource(R.drawable.app_logo)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = 32f
+            }
+            clipToOutline = true
             layoutParams = LinearLayout.LayoutParams(136, 136).apply {
                 setMargins(0, 0, 28, 0)
             }
         }
+        
 
         val titleColumn = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
