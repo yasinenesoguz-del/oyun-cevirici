@@ -30,7 +30,6 @@ class MainActivity : AppCompatActivity() {
     private var selectedApkFile: File? = null
     private var isDarkMode: Boolean = false
 
-    // Tema uygulanacak arayüz bileşenleri
     private lateinit var rootScroll: ScrollView
     private lateinit var mainLayout: LinearLayout
     private lateinit var headerCard: LinearLayout
@@ -107,7 +106,6 @@ class MainActivity : AppCompatActivity() {
             Python.start(AndroidPlatform(this))
         }
 
-        // Kayıtlı tema tercihini yükle (Varsayılan: Gündüz Modu)
         val prefs = getSharedPreferences("red_game_prefs", Context.MODE_PRIVATE)
         isDarkMode = prefs.getBoolean("dark_mode", false)
 
@@ -118,7 +116,6 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_HORIZONTAL
         }
 
-        // Üst Satır: Gece / Gündüz Modu Butonu
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.END
@@ -140,7 +137,6 @@ class MainActivity : AppCompatActivity() {
         }
         topBar.addView(themeToggleBtn)
 
-        // Üst Başlık Kartı (İkon + Başlık)
         headerCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -180,7 +176,6 @@ class MainActivity : AppCompatActivity() {
         headerCard.addView(appIconView)
         headerCard.addView(titleColumn)
 
-        // Butonlar
         btnSelectApk = Button(this).apply {
             text = "1. Oyun APK Dosyası Seç"
             isAllCaps = false
@@ -201,7 +196,6 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { importModelLauncher.launch("application/zip") }
         }
 
-        // Çeviri Motoru Seçim Kartı
         modeCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(28, 20, 28, 20)
@@ -262,7 +256,6 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 4, 0, 22)
         }
 
-        // Hata ve İşlem Günlüğü Başlık Satırı
         val logHeaderRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -293,7 +286,6 @@ class MainActivity : AppCompatActivity() {
         logHeaderRow.addView(logTitleText)
         logHeaderRow.addView(btnCopyLogs)
 
-        // Kaydırılabilir Log Konsolu
         logScrollView = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -343,7 +335,6 @@ class MainActivity : AppCompatActivity() {
         btnStart.background = makeRoundedCard("#B72424", "#8E1919", 24f)
 
         if (isDarkMode) {
-            // GECE MODU RENKLERİ
             window.statusBarColor = Color.parseColor("#121316")
             rootScroll.setBackgroundColor(Color.parseColor("#121316"))
             mainLayout.setBackgroundColor(Color.parseColor("#121316"))
@@ -378,7 +369,6 @@ class MainActivity : AppCompatActivity() {
             logScrollView.background = makeRoundedCard("#0D0E11", "#2B303A", 20f)
             logTextView.setTextColor(Color.parseColor("#D8DEE9"))
         } else {
-            // GÜNDÜZ MODU RENKLERİ (Sıcak krem & kırmızı vurgu)
             window.statusBarColor = Color.parseColor("#F5F1EB")
             rootScroll.setBackgroundColor(Color.parseColor("#F5F1EB"))
             mainLayout.setBackgroundColor(Color.parseColor("#F5F1EB"))
@@ -483,4 +473,28 @@ class MainActivity : AppCompatActivity() {
         try {
             val keyGen = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }
             val keyPair = keyGen.generateKeyPair()
-            val cert = SelfSigned
+            val cert = SelfSignedCertGenerator.generate(keyPair.private, keyPair.public)
+
+            val signerConfig = ApkSigner.SignerConfig.Builder(
+                "ceviri_key",
+                keyPair.private,
+                listOf(cert)
+            ).build()
+
+            ApkSigner.Builder(listOf(signerConfig))
+                .setInputApk(inputApk)
+                .setOutputApk(outputApk)
+                .setV1SigningEnabled(true)
+                .setV2SigningEna                
+                .setV2SigningEnabled(true)
+                .build()
+                .sign()
+        } catch (e: Exception) {
+            throw RuntimeException(
+                "[HATA TÜRÜ: APK İmzalama Hatası]\n" +
+                "• SEBEP: Çevrilen APK paketine dijital sertifika eklenirken hata oluştu (${e.message}).\n" +
+                "• ÇÖZÜM: Telefon depolama alanınızda yeterli boş yer (en az oyun boyutunun 2 katı) olduğundan emin olun."
+            )
+        }
+    }
+}
