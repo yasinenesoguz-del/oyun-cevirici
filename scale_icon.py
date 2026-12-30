@@ -1,23 +1,18 @@
 import os
-import glob
-from PIL import Image, ImageChops
+from PIL import Image
 
-# raw_icon.jpg, raw_icon.png veya raw_icon.jpeg dosyalarından hangisi varsa bul
-candidates = glob.glob("raw_icon.*")
-if candidates:
-    img = Image.open(candidates[0]).convert("RGBA")
-    # Etrafındaki beyaz boşluğu otomatik tespit edip kırp
-    bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
-    diff = ImageChops.difference(img.convert("RGB"), bg.convert("RGB"))
-    diff = ImageChops.add(diff, diff, 2.0, -25)
-    bbox = diff.getbbox()
-    if bbox:
-        img = img.crop(bbox)
-    print(f"İkon bulundu ve kırpıldı: {candidates[0]}")
-else:
-    # Görsel henüz yüklenmediyse derleme hata vermesin diye yedek ikon oluştur
-    img = Image.new("RGBA", (512, 512), (183, 36, 36, 255))
-    print("Uyarı: raw_icon bulunamadı, geçici yedek ikon oluşturuldu.")
+src = "raw_icon.jpg"
+if not os.path.exists(src):
+    raise FileNotFoundError("raw_icon.jpg bulunamadı!")
+
+img = Image.open(src).convert("RGBA")
+
+# Kenarlardaki olası boşlukları kırpıp tam kare yap
+w, h = img.size
+side = min(w, h)
+left = (w - side) // 2
+top = (h - side) // 2
+img = img.crop((left, top, left + side, top + side))
 
 sizes = {
     "mipmap-mdpi": 48,
@@ -27,11 +22,18 @@ sizes = {
     "mipmap-xxxhdpi": 192,
 }
 
-for folder, size in sizes.items():
-    out_dir = os.path.join("app", "src", "main", "res", folder)
+base_res = "app/src/main/res"
+for folder, px in sizes.items():
+    out_dir = os.path.join(base_res, folder)
     os.makedirs(out_dir, exist_ok=True)
-    resized = img.resize((size, size), Image.Resampling.LANCZOS)
+    resized = img.resize((px, px), Image.Resampling.LANCZOS)
     resized.save(os.path.join(out_dir, "ic_launcher.png"), "PNG")
     resized.save(os.path.join(out_dir, "ic_launcher_round.png"), "PNG")
 
-print("Tüm telefon ikon boyutları hazır!")
+# Uygulama içi yüksek çözünürlüklü ikon
+drawable_dir = os.path.join(base_res, "drawable")
+os.makedirs(drawable_dir, exist_ok=True)
+img.resize((512, 512), Image.Resampling.LANCZOS).save(
+    os.path.join(drawable_dir, "app_logo.png"), "PNG"
+)
+print("İkonlar tam dolu olarak üretildi.")
