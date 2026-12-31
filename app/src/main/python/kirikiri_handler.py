@@ -230,7 +230,7 @@ def _translate_kag_script_text(raw_text, translator_fn):
         body = line.rstrip("\r\n")
         ending = line[len(body):]
         stripped = body.strip()
-        if not stripped or stripped.startswith((";", "*", "//", "@", "[")):
+        if not stripped or stripped.startswith((";", "*", "//", "@")):
             output_lines.append([body, ending])
             continue
 
