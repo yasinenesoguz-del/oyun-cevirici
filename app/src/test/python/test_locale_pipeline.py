@@ -93,3 +93,22 @@ class PipelineTests(unittest.TestCase):
     def test_locale_names(self):
         for lang in renpy_locales.LOCALES:
             self.assertFalse(renpy_handler._should_skip_rpy_path(f"x-tl/x-{lang}/x-script.rpyc"))
+
+    def test_summary_and_provenance(self):
+        apk = self.root / "example.apk"
+        with zipfile.ZipFile(apk, "w") as archive:
+            archive.writestr("AndroidManifest.xml", b"manifest")
+            archive.write(self.path, "assets/x-game/x-tl/x-en_us/x-script.rpyc")
+        with patch.object(bridge.OfflineModelManager, "load_active_model",
+                          lambda obj, name: setattr(obj, "encoder_path", "enc")), patch.object(
+                bridge.OfflineModelManager, "translate_lines",
+                lambda obj, lines: ["Uyanıyorsun." if x == "You wake up." else "Merhaba." for x in lines]):
+            summary = bridge.start_apk_translation(
+                str(apk), str(self.root / "out.apk"), mode="offline",
+                work_dir=str(self.root / "work"), models_dir=str(self.root / "models"))
+        self.assertIn("Senaryo: 2/2", summary)
+        self.assertIn("Hazır: 1", summary)
+        payload = bridge.translation_library_list_json(
+            str(self.root / "translation_memory.db"), query="example.apk")
+        self.assertIn("x-tl/x-en_us/x-script.rpyc", payload)
+        self.assertIn("You wake up.", payload)
