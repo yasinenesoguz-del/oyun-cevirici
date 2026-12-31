@@ -129,7 +129,7 @@ LIBRARY_UI_WORDS = {
     "status", "stats", "map", "quests", "journal", "shop", "buy", "sell", "use",
     "equip", "drop", "locked", "unlocked", "chapter", "episode", "day", "night",
     "morning", "afternoon", "evening", "oh", "ah", "hey", "hello", "hi", "hmm",
-    "thanks", "sorry", "wait", "stop", "look", "come", "go"
+    "thanks", "sorry", "wait", "stop", "look", "come", "go", "right", "left"
 }
 
 def is_library_player_text(value, allow_single_word=False):
@@ -204,6 +204,17 @@ class TranslationMemoryDB:
         """)
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_glossary_lookup ON glossary_terms(source_lang, target_lang, scope, status)")
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_glossary_source ON glossary_terms(src_term COLLATE NOCASE)")
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS technical_sources (
+                fingerprint TEXT PRIMARY KEY,
+                snippet TEXT NOT NULL,
+                context TEXT NOT NULL DEFAULT '',
+                source_file TEXT NOT NULL DEFAULT '',
+                reason TEXT NOT NULL DEFAULT 'technical',
+                updated_at INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_technical_sources_updated ON technical_sources(updated_at DESC)")
         self.conn.commit()
 
     def _hash(self, text, scope=""):
@@ -286,6 +297,37 @@ class TranslationMemoryDB:
         )
         self.conn.commit()
 
+    def save_technical_sources(self, records):
+        """Persist non-translatable code/resource fragments separately from translation memory."""
+        if not records:
+            return
+        now = int(time.time())
+        rows = []
+        for item in records:
+            snippet = str(item.get("snippet", "")).strip()
+            if not snippet:
+                continue
+            context = str(item.get("context", ""))[:1600]
+            source_file = str(item.get("source_file", ""))[:500]
+            reason = str(item.get("reason", "technical"))[:80]
+            digest = hashlib.sha256(
+                (snippet + "\\0" + context + "\\0" + source_file).encode("utf-8")
+            ).hexdigest()
+            rows.append((digest, snippet[:1200], context, source_file, reason, now))
+        if rows:
+            self.conn.executemany(
+                """INSERT INTO technical_sources
+                   (fingerprint, snippet, context, source_file, reason, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(fingerprint) DO UPDATE SET
+                     context=excluded.context,
+                     source_file=CASE WHEN excluded.source_file!='' THEN excluded.source_file ELSE technical_sources.source_file END,
+                     reason=excluded.reason,
+                     updated_at=excluded.updated_at""",
+                rows
+            )
+            self.conn.commit()
+
     def close(self):
         try:
             self.conn.close()
@@ -343,6 +385,40 @@ def translation_library_list_json(db_path, query="", status_filter="all", limit=
             ]
         }
         return json.dumps(payload, ensure_ascii=False)
+    finally:
+        db.close()
+
+
+def translation_technical_sources_list_json(db_path, query="", limit=250):
+    """Return a searchable preview of protected code/resource fragments, never translation entries."""
+    db = TranslationMemoryDB(db_path)
+    try:
+        limit = max(1, min(int(limit), 500))
+        query = str(query or "").strip()
+        if query:
+            like = f"%{query}%"
+            rows = db.conn.execute(
+                """SELECT snippet, context, source_file, reason, updated_at
+                   FROM technical_sources
+                   WHERE snippet LIKE ? OR context LIKE ? OR source_file LIKE ? OR reason LIKE ?
+                   ORDER BY updated_at DESC LIMIT ?""",
+                (like, like, like, like, limit)
+            ).fetchall()
+        else:
+            rows = db.conn.execute(
+                """SELECT snippet, context, source_file, reason, updated_at
+                   FROM technical_sources ORDER BY updated_at DESC LIMIT ?""",
+                (limit,)
+            ).fetchall()
+        total = db.conn.execute("SELECT COUNT(*) FROM technical_sources").fetchone()[0]
+        return json.dumps({
+            "total": total,
+            "entries": [
+                {"snippet": row[0], "context": row[1], "source_file": row[2],
+                 "reason": row[3], "updated_at": int(row[4] or 0)}
+                for row in rows
+            ]
+        }, ensure_ascii=False)
     finally:
         db.close()
 
@@ -1208,12 +1284,54 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
     if not lines:
         return []
     input_lines = list(lines)
+    db_path = os.path.join(os.path.dirname(models_dir), "translation_memory.db")
+    # Keep rejected technical candidates in a separate, inspectable archive.
+    rejected = [line for line in input_lines if not is_library_player_text(line)]
+    if rejected:
+        archive_db = TranslationMemoryDB(db_path)
+        try:
+            records = []
+            for candidate in rejected:
+                stripped = str(candidate).strip()
+                if not stripped:
+                    continue
+                if re.search(r"(?i)\\.(?:ttf|otf|woff2?|png|jpe?g|webp|svg|ogg|mp3|wav|mp4|json|xml|css|js|py|rpyc?|apk|dex|so)\\b", stripped):
+                    reason = "resource_or_file_name"
+                elif re.search(r"\\b[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z_][A-Za-z0-9_]*\\b", stripped):
+                    reason = "property_or_dotted_identifier"
+                elif re.search(r"\\b[A-Za-z_][A-Za-z0-9]*_[A-Za-z0-9_]+\\b", stripped):
+                    reason = "snake_case_identifier"
+                elif re.search(r"(?i)^\\s*(?:def|class|function|import|from|return|init|label|screen|transform|translate|python)\\b", stripped):
+                    reason = "code_statement"
+                else:
+                    reason = None
+                # Do not turn ambiguous ordinary words (for example "color") into
+                # technical records. Archive only identifiable code/resource patterns.
+                if reason:
+                    records.append({
+                        "snippet": stripped,
+                        "context": stripped,
+                        "source_file": "",
+                        "reason": reason
+                    })
+            # Preserve dynamic placeholders separately while keeping their full
+            # dialogue line as context for later matching.
+            for dialogue in input_lines:
+                for token in re.findall(r"\\[[^\\[\\]]+\\]|\\{[^{}]+\\}|%\\([^)]+\\)[a-zA-Z]", str(dialogue)):
+                    records.append({
+                        "snippet": token,
+                        "context": str(dialogue).strip(),
+                        "source_file": "",
+                        "reason": "dynamic_placeholder"
+                    })
+            archive_db.save_technical_sources(records)
+        finally:
+            archive_db.close()
     # Preserve positional alignment, but never translate or store technical strings.
     lines = [line for line in input_lines if is_library_player_text(line)]
     if not lines:
         return input_lines
 
-    db_path = os.path.join(os.path.dirname(models_dir), "translation_memory.db")
     tm_db = TranslationMemoryDB(db_path)
     manager = None
     started_at = time.monotonic()

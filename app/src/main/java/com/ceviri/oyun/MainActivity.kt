@@ -132,6 +132,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var navBtnLibrary: Button
     private var libraryLoadToken: Int = 0
     private var showGlossaryView: Boolean = false
+    private var showTechnicalView: Boolean = false
     private lateinit var diagnosticsSummaryText: TextView
     private lateinit var diagnosticsLogView: TextView
     private lateinit var diagnosticsLogScrollView: ScrollView
@@ -462,7 +463,11 @@ class MainActivity : AppCompatActivity() {
         if (index == 3) updateStorageStatusUI()
         if (index == 4) diagnosticsLogScrollView.post { diagnosticsLogScrollView.fullScroll(View.FOCUS_DOWN) }
         if (index == 5) {
-            if (showGlossaryView) refreshGlossaryEntries() else refreshLibraryEntries()
+            when {
+                showTechnicalView -> refreshTechnicalSources()
+                showGlossaryView -> refreshGlossaryEntries()
+                else -> refreshLibraryEntries()
+            }
         }
         applyTheme()
     }
@@ -507,6 +512,7 @@ class MainActivity : AppCompatActivity() {
             isAllCaps = false
             setOnClickListener {
                 showGlossaryView = false
+                showTechnicalView = false
                 refreshLibraryEntries()
             }
         }
@@ -515,17 +521,33 @@ class MainActivity : AppCompatActivity() {
             isAllCaps = false
             setOnClickListener {
                 showGlossaryView = true
+                showTechnicalView = false
                 refreshGlossaryEntries()
             }
         }
         val addTermButton = Button(this).apply {
             text = "+ Terim"
             isAllCaps = false
-            setOnClickListener { showGlossaryEditDialog(null) }
+            setOnClickListener {
+                showGlossaryView = true
+                showTechnicalView = false
+                showGlossaryEditDialog(null)
+            }
+        }
+        val technicalButton = Button(this).apply {
+            text = "Teknik Kaynaklar"
+            textSize = 10f
+            isAllCaps = false
+            setOnClickListener {
+                showGlossaryView = false
+                showTechnicalView = true
+                refreshTechnicalSources()
+            }
         }
         libraryModes.addView(sentencesButton, LinearLayout.LayoutParams(0, 88, 1f))
         libraryModes.addView(glossaryButton, LinearLayout.LayoutParams(0, 88, 1f))
         libraryModes.addView(addTermButton, LinearLayout.LayoutParams(0, 88, 1f))
+        libraryModes.addView(technicalButton, LinearLayout.LayoutParams(0, 88, 1f))
         header.addView(libraryModes)
         pageLibrary.addView(header)
 
@@ -548,7 +570,11 @@ class MainActivity : AppCompatActivity() {
             textSize = 11f
             isAllCaps = false
             setOnClickListener {
-                if (showGlossaryView) refreshGlossaryEntries() else refreshLibraryEntries()
+                when {
+                    showTechnicalView -> refreshTechnicalSources()
+                    showGlossaryView -> refreshGlossaryEntries()
+                    else -> refreshLibraryEntries()
+                }
             }
         }
         searchRow.addView(librarySearchInput)
@@ -567,7 +593,11 @@ class MainActivity : AppCompatActivity() {
                 override fun onNothingSelected(parent: AdapterView<*>?) {}
                 override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                     if (::libraryEntriesContainer.isInitialized) {
-                        if (showGlossaryView) refreshGlossaryEntries() else refreshLibraryEntries()
+                        when {
+                            showTechnicalView -> refreshTechnicalSources()
+                            showGlossaryView -> refreshGlossaryEntries()
+                            else -> refreshLibraryEntries()
+                        }
                     }
                 }
             }
@@ -631,6 +661,85 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+
+    private fun refreshTechnicalSources() {
+        if (!::libraryEntriesContainer.isInitialized) return
+        val token = ++libraryLoadToken
+        val query = if (::librarySearchInput.isInitialized) librarySearchInput.text.toString() else ""
+        libraryStatsText.text = "Teknik kaynak arşivi okunuyor..."
+        thread {
+            try {
+                val bridge = Python.getInstance().getModule("engine_bridge")
+                val jsonText = bridge.callAttr(
+                    "translation_technical_sources_list_json", libraryDatabasePath(), query, 250
+                ).toString()
+                runOnUiThread {
+                    if (token != libraryLoadToken || isFinishing) return@runOnUiThread
+                    val root = org.json.JSONObject(jsonText)
+                    libraryStatsText.text = "Teknik kayıt: ${root.optInt("total")}  •  Çeviriye dahil edilmez"
+                    libraryEntriesContainer.removeAllViews()
+                    val entries = root.optJSONArray("entries") ?: JSONArray()
+                    if (entries.length() == 0) {
+                        libraryEntriesContainer.addView(TextView(this).apply {
+                            text = if (query.isBlank()) "Henüz teknik kaynak kaydı yok. APK tarandıkça çevrilmemesi gereken kod ve kaynak adları burada birikecek."
+                                   else "Aramayla eşleşen teknik kayıt bulunamadı."
+                            textSize = 13f
+                            setPadding(18, 24, 18, 24)
+                        })
+                    } else {
+                        for (i in 0 until entries.length()) addTechnicalSourceCard(entries.getJSONObject(i))
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (token == libraryLoadToken) libraryStatsText.text = "Teknik arşiv okunamadı: ${e.message}"
+                }
+            }
+        }
+    }
+
+    private fun addTechnicalSourceCard(item: org.json.JSONObject) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(18, 16, 18, 14)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, 12) }
+            background = makeRoundedCard(
+                if (isDarkMode) "#1C1E24" else "#FFFFFF",
+                if (isDarkMode) "#2E323B" else "#DCD3C6", 18f
+            )
+        }
+        card.addView(TextView(this).apply {
+            text = "KORUNAN TEKNİK İÇERİK • ${item.optString("reason")}"
+            textSize = 10f
+            setTypeface(null, Typeface.BOLD)
+        })
+        card.addView(TextView(this).apply {
+            text = item.optString("snippet")
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 8, 0, 6)
+            setTextIsSelectable(true)
+        })
+        val sourceFile = item.optString("source_file")
+        if (sourceFile.isNotBlank()) card.addView(TextView(this).apply {
+            text = "Dosya: $sourceFile"
+            textSize = 11f
+        })
+        val context = item.optString("context")
+        if (context.isNotBlank()) card.addView(TextView(this).apply {
+            text = "Bağlam: $context"
+            textSize = 11f
+            setTextIsSelectable(true)
+        })
+        card.addView(TextView(this).apply {
+            text = "Bu kayıt çeviri belleğine yazılmaz ve çeviri motoruna metin olarak gönderilmez."
+            textSize = 10f
+            setPadding(0, 8, 0, 0)
+        })
+        libraryEntriesContainer.addView(card)
+    }
 
     private fun refreshGlossaryEntries() {
         if (!::libraryEntriesContainer.isInitialized) return
