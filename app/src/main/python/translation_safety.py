@@ -7,7 +7,7 @@ import hashlib
 import os
 import re
 
-TOKEN_RE = re.compile(r"__XTAG(\\d+)__")
+TOKEN_RE = re.compile(r"__XTAG(\d+)__")
 
 
 def snapshot_tree(root):
@@ -39,7 +39,7 @@ def _inside(path, root):
 
 
 def _allowed_change(path, engine, engine_root):
-    path = path.replace("\\\\", "/").lstrip("./")
+    path = path.replace("\\", "/").lstrip("./")
     root = (engine_root or "").replace("\\\\", "/").strip("/")
     if engine == "Ren'Py":
         if not root or not _inside(path, root):
