@@ -8,8 +8,9 @@ import zipfile
 import sqlite3
 import hashlib
 import traceback
+import stat
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from deep_translator import GoogleTranslator
+from deep_translator import GoogleTranslator, MyMemoryTranslator
 
 from renpy_handler import process_renpy_game
 from html_handler import process_html_game
@@ -125,23 +126,24 @@ class TranslationMemoryDB:
         )
         self.conn.commit()
 
-    def _hash(self, text):
-        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    def _hash(self, text, scope=""):
+        payload = f"{scope}\\0{text}"
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
-    def get_many(self, texts):
+    def get_many(self, texts, scope=""):
         found = {}
         for t in texts:
-            h = self._hash(t)
+            h = self._hash(t, scope)
             cur = self.conn.execute("SELECT dst FROM translations WHERE src_hash = ?", (h,))
             row = cur.fetchone()
             if row:
                 found[t] = row[0]
         return found
 
-    def save_many(self, pairs):
+    def save_many(self, pairs, scope=""):
         if not pairs:
             return
-        rows = [(self._hash(s), s, d) for s, d in pairs.items() if s and d]
+        rows = [(self._hash(s, scope), s, d) for s, d in pairs.items() if s and d]
         self.conn.executemany(
             "INSERT OR REPLACE INTO translations (src_hash, src, dst) VALUES (?, ?, ?)",
             rows
@@ -167,7 +169,13 @@ def diagnose_exception(exc):
         return (
             "[HATA TÜRÜ: Eksik Çevrimdışı Model Dosyası]\n"
             "• SEBEP: İçe aktarılan ZIP paketinde '.onnx' model dosyaları veya 'vocab.json' sözlük dosyası bulunamadı.\n"
-            "• ÇÖZÜM: encoder_model.onnx, decoder_model.onnx, vocab.json ve config.json dosyalarını ZIP içine koyup tekrar yükleyin."
+            "• ÇÖZÜM: Desteklenen paket yapısında encoder, decoder ve vocab/tokenizer JSON dosyalarının aynı model klasöründe olduğundan emin olun."
+        )
+    if "Geçerli model bulunamadı" in raw or "ONNX modeli eksik" in raw or "Tokenizer" in raw:
+        return (
+            "[HATA TÜRÜ: Çevrimdışı Model Uyumsuzluğu]\n"
+            "• SEBEP: Model dosyaları mevcut olsa da beklenen encoder/decoder/tokenizer yapısı eşleşmiyor olabilir.\n"
+            "• ÇÖZÜM: Modeller sekmesinde seçili modeli gerçek çeviri testiyle doğrulayın; başarısızsa doğru dil çifti ve desteklenen ONNX dışa aktarımını kullanın."
         )
     if "Henüz harici bir model" in raw:
         return (
@@ -179,19 +187,25 @@ def diagnose_exception(exc):
         return (
             "[HATA TÜRÜ: Uyumsuz Oyun Motoru]\n"
             "• SEBEP: Bu APK içinde desteklenen motor klasörleri bulunamadı.\n"
-            "• ÇÖZÜM: Desteklenenler: Ren'Py, HTML/RPG Maker MV-MZ, TyranoScript, Kirikiri (.xp3), RPG Maker XP/VX/Ace."
+            "• ÇÖZÜM: Şu anki ayrıştırıcılar Ren'Py, HTML, RPG Maker MV/MZ, TyranoScript, JSON tabanlı VN, Kirikiri XP3 ve RPG Maker XP/VX/Ace biçimlerini hedefler. Diğer motorlar için ayrı bir dosya ayrıştırıcısı gerekir."
+        )
+    if "Google Translate ücretsiz uç noktasına" in raw:
+        return (
+            "[HATA TÜRÜ: Çevrimiçi Çeviri Sunucusuna Erişilemiyor]\n"
+            "• SEBEP: Ücretsiz Google Translate uç noktası yanıt vermedi veya istek sınırına takıldı.\n"
+            "• ÇÖZÜM: Bir süre bekleyip yeniden deneyin ya da çevrimdışı modelinizi gerçek çeviri testiyle doğrulayın. Kaydedilmiş çeviri hafızası korunur."
         )
     if "Connection" in err_type or "Timeout" in err_type or "Max retries" in raw or "NameResolutionError" in raw:
         return (
             f"[HATA TÜRÜ: İnternet Bağlantı Sorunu ({err_type})]\n"
             "• SEBEP: Çevrimiçi çeviri sunucusuna ulaşılamadı veya bağlantınız işlem sırasında koptu.\n"
-            "• ÇÖZÜM: O ana kadar çevrilen satırlar SQLite önbelleğine kaydedildi; alttaki butondan kaldığınız yerden devam edin."
+            "• ÇÖZÜM: Daha önce SQLite'a kaydedilmiş çeviriler korunur; son tamamlanmamış grup yeniden çevrilebilir. Bağlantı düzeldikten sonra tekrar deneyin."
         )
     if isinstance(exc, MemoryError) or "OutOfMemory" in raw or "No space" in raw or "ENOSPC" in raw:
         return (
             "[HATA TÜRÜ: Yetersiz RAM veya Depolama Belleği]\n"
             "• SEBEP: Büyük boyutlu oyun dosyası çıkartılırken telefon belleği veya geçici alan doldu.\n"
-            "• ÇÖZÜM: Alttaki 'Artıkları Temizle ve Harici Diske Taşı' butonuna basarak devam edin."
+            "• ÇÖZÜM: Geçici çalışma alanında yeterli boş alan açın. Uygulama yeniden denendiğinde geçici dosyaları tekrar oluşturacaktır."
         )
     if isinstance(exc, PermissionError) or "Permission denied" in raw:
         return (
@@ -261,37 +275,143 @@ class OfflineModelManager:
         self.decoder_start_id = 58100
         self.unk_id = 1
         self.max_piece_len = 16
+        self._ort_env = None
+        self._encoder_session = None
+        self._decoder_session = None
 
     def import_model_zip(self, zip_path):
+        """Safely extract and structurally validate a model package before activating it."""
+        base_name = os.path.splitext(os.path.basename(zip_path))[0]
+        if base_name == "imported_model":
+            base_name = "opus_mt_en_tr"
+        target_dir = os.path.realpath(os.path.join(self.models_dir, base_name))
+        base_dir = os.path.realpath(self.models_dir)
+        if os.path.commonpath((base_dir, target_dir)) != base_dir:
+            raise ValueError("Model klasör adı güvenli değil.")
+
+        staging_dir = target_dir + ".importing"
+        if os.path.exists(staging_dir):
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        os.makedirs(staging_dir, exist_ok=True)
+
         try:
-            base_name = os.path.splitext(os.path.basename(zip_path))[0]
-            if base_name == "imported_model":
-                base_name = "opus_mt_en_tr"
-            target_dir = os.path.join(self.models_dir, base_name)
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                for info in zf.infolist():
+                    normalized = info.filename.replace("\\", "/")
+                    parts = normalized.split("/")
+                    if (
+                        normalized.startswith("/")
+                        or any(part in ("", ".", "..") for part in parts if part != "")
+                        or (len(normalized) > 1 and normalized[1] == ":")
+                    ):
+                        raise ValueError(f"ZIP içinde güvenli olmayan yol var: {info.filename}")
+                    mode = (info.external_attr >> 16) & 0xFFFF
+                    if stat.S_ISLNK(mode):
+                        raise ValueError(f"ZIP sembolik bağlantı içeriyor: {info.filename}")
+
+                    destination = os.path.realpath(os.path.join(staging_dir, *parts))
+                    if os.path.commonpath((os.path.realpath(staging_dir), destination)) != os.path.realpath(staging_dir):
+                        raise ValueError(f"ZIP dışına çıkan dosya engellendi: {info.filename}")
+                    if info.is_dir():
+                        os.makedirs(destination, exist_ok=True)
+                        continue
+                    os.makedirs(os.path.dirname(destination), exist_ok=True)
+                    with zf.open(info, "r") as src, open(destination, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+
+            onnx_files = glob.glob(os.path.join(staging_dir, "**", "*.onnx"), recursive=True)
+            json_files = glob.glob(os.path.join(staging_dir, "**", "*.json"), recursive=True)
+            if onnx_files:
+                has_encoder = any("encoder" in os.path.basename(p).lower() for p in onnx_files)
+                has_decoder = any(
+                    "decoder" in os.path.basename(p).lower()
+                    and "with_past" not in os.path.basename(p).lower()
+                    for p in onnx_files
+                )
+                has_vocab = any(
+                    "vocab" in os.path.basename(p).lower()
+                    or "tokenizer" in os.path.basename(p).lower()
+                    for p in json_files
+                )
+                if not (has_encoder and has_decoder and has_vocab):
+                    raise FileNotFoundError(
+                        "ONNX paketi eksik: encoder, decoder ve vocab/tokenizer JSON birlikte bulunmalı."
+                    )
+            elif not any(
+                os.path.basename(p).lower() not in ("config.json", "tokenizer.json")
+                and "vocab" not in os.path.basename(p).lower()
+                for p in json_files
+            ):
+                raise FileNotFoundError(
+                    "Paket kullanılabilir bir ONNX modeli veya düz çeviri sözlüğü içermiyor."
+                )
+
             if os.path.exists(target_dir):
                 shutil.rmtree(target_dir)
-            os.makedirs(target_dir, exist_ok=True)
-
-            with zipfile.ZipFile(zip_path, 'r') as zf:
-                zf.extractall(target_dir)
-
-            onnx_files = glob.glob(os.path.join(target_dir, "**", "*.onnx"), recursive=True)
-            json_files = glob.glob(os.path.join(target_dir, "**", "*.json"), recursive=True)
-            if not onnx_files and not json_files:
-                raise FileNotFoundError("Seçilen pakette '.onnx' model veya '.json' sözlük dosyası bulunamadı!")
-            if onnx_files and not json_files:
-                raise FileNotFoundError("ONNX modelinin yanında 'vocab.json' ve 'config.json' dosyaları bulunamadı!")
+            os.replace(staging_dir, target_dir)
             return target_dir
-        except Exception as e:
-            raise RuntimeError(diagnose_exception(e))
+        except Exception as exc:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            raise RuntimeError(diagnose_exception(exc)) from exc
 
-    def load_active_model(self):
-        onnx_files = glob.glob(os.path.join(self.models_dir, "**", "*.onnx"), recursive=True)
-        json_files = glob.glob(os.path.join(self.models_dir, "**", "*.json"), recursive=True)
+    def load_active_model(self, model_name=None):
+        """Load exactly one model directory; never mix vocabularies from different models."""
+        self.close()
+        self.vocab.clear()
+        self.id_to_token.clear()
+        self.simple_dict.clear()
+        self.encoder_path = None
+        self.decoder_path = None
 
-        if not onnx_files and not json_files:
-            raise FileNotFoundError("Henüz harici bir model içe aktarılmadı.")
+        if model_name:
+            base = os.path.realpath(self.models_dir)
+            if model_name == os.path.basename(os.path.normpath(self.models_dir)):
+                root = base
+            else:
+                root = os.path.realpath(os.path.join(base, model_name))
+            if os.path.commonpath((base, root)) != base or not os.path.isdir(root):
+                raise FileNotFoundError("Seçilen çevrimdışı model klasörü bulunamadı.")
+            candidate_roots = [root]
+        else:
+            candidate_roots = sorted(
+                [p.path for p in os.scandir(self.models_dir) if p.is_dir()],
+                key=lambda p: os.path.getmtime(p),
+                reverse=True,
+            )
+            candidate_roots.append(self.models_dir)
 
+        selected_root = None
+        selected_files = None
+        for root in candidate_roots:
+            onnx_files = glob.glob(os.path.join(root, "**", "*.onnx"), recursive=True)
+            json_files = glob.glob(os.path.join(root, "**", "*.json"), recursive=True)
+            has_encoder = any("encoder" in os.path.basename(p).lower() for p in onnx_files)
+            has_decoder = any(
+                "decoder" in os.path.basename(p).lower()
+                and "with_past" not in os.path.basename(p).lower()
+                for p in onnx_files
+            )
+            has_vocab = any(
+                "vocab" in os.path.basename(p).lower()
+                or "tokenizer" in os.path.basename(p).lower()
+                for p in json_files
+            )
+            has_dictionary = any(
+                os.path.basename(p).lower() not in ("config.json", "tokenizer.json")
+                and "vocab" not in os.path.basename(p).lower()
+                for p in json_files
+            )
+            if (has_encoder and has_decoder and has_vocab) or (not onnx_files and has_dictionary):
+                selected_root = root
+                selected_files = (onnx_files, json_files)
+                break
+
+        if selected_root is None or selected_files is None:
+            raise FileNotFoundError(
+                "Geçerli model bulunamadı. ONNX için encoder, decoder ve tokenizer/vocab dosyaları gerekir."
+            )
+
+        onnx_files, json_files = selected_files
         for of in onnx_files:
             low = os.path.basename(of).lower()
             if "encoder" in low:
@@ -320,14 +440,25 @@ class OfflineModelManager:
                             if isinstance(v, int):
                                 self.vocab[str(k)] = int(v)
                                 self.id_to_token[int(v)] = str(k)
-                elif isinstance(data, dict):
-                    self.simple_dict.update({k.lower(): str(v) for k, v in data.items() if isinstance(v, str)})
-            except Exception:
-                pass
+                elif isinstance(data, dict) and not onnx_files:
+                    self.simple_dict.update({
+                        str(k).lower(): str(v)
+                        for k, v in data.items()
+                        if isinstance(v, str)
+                    })
+            except (OSError, ValueError, TypeError):
+                continue
 
+        if self.encoder_path and (not self.decoder_path or not self.vocab):
+            raise RuntimeError(
+                "ONNX modeli eksik: encoder, decoder ve desteklenen vocab/tokenizer birlikte bulunmalı."
+            )
         if self.vocab:
             self.unk_id = self.vocab.get("<unk>", 1)
             self.max_piece_len = min(20, max((len(k) for k in self.vocab.keys()), default=16))
+        if not self.encoder_path and not self.simple_dict:
+            raise RuntimeError("Seçilen klasörde kullanılabilir bir ONNX modeli veya sözlük bulunamadı.")
+        return selected_root
 
     def _encode_text(self, text):
         normalized = "▁" + re.sub(r"\s+", "▁", text.strip())
@@ -364,9 +495,19 @@ class OfflineModelManager:
         OnnxTensor = jclass("ai.onnxruntime.OnnxTensor")
         LongBuffer = jclass("java.nio.LongBuffer")
 
-        env = OrtEnvironment.getEnvironment()
-        enc_session = env.createSession(self.encoder_path)
-        dec_session = env.createSession(self.decoder_path)
+        if self._ort_env is None:
+            self._ort_env = OrtEnvironment.getEnvironment()
+        env = self._ort_env
+        if self._encoder_session is None:
+            self._encoder_session = env.createSession(self.encoder_path)
+        if self._decoder_session is None:
+            try:
+                self._decoder_session = env.createSession(self.decoder_path)
+            except Exception:
+                self.close()
+                raise
+        enc_session = self._encoder_session
+        dec_session = self._decoder_session
 
         results = []
         try:
@@ -417,10 +558,26 @@ class OfflineModelManager:
                 decoded = self._decode_ids(generated)
                 results.append(decoded if decoded else line)
         finally:
-            enc_session.close()
-            dec_session.close()
+            pass  # Sessions are reused across translation chunks and closed by close().
 
         return results
+
+    def close(self):
+        for session_name in ("_decoder_session", "_encoder_session"):
+            session = getattr(self, session_name, None)
+            if session is not None:
+                try:
+                    session.close()
+                except Exception:
+                    pass
+                setattr(self, session_name, None)
+        self._ort_env = None
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def translate_lines(self, lines):
         if not self.encoder_path and not self.simple_dict:
@@ -445,8 +602,28 @@ def _emit_progress(log_cb, pct, title, detail=""):
         pass
 
 
-def _translate_online_batch_resilient(batch_items):
-    translator = GoogleTranslator(source='auto', target='tr')
+def _translate_online_batch_resilient(batch_items, source_lang='en', target_lang='tr', provider='google'):
+    if provider == 'mymemory':
+        results = {}
+        for orig, masked in batch_items:
+            done = False
+            for attempt in range(3):
+                try:
+                    translator = MyMemoryTranslator(source=source_lang, target=target_lang)
+                    translated = translator.translate(masked)
+                    if translated and translated.strip():
+                        results[orig] = translated.strip()
+                        done = True
+                        break
+                except Exception:
+                    time.sleep(1.0 + attempt)
+            if not done:
+                raise RuntimeError(
+                    'MyMemory ücretsiz çeviri servisine ulaşılamadı. Bağlantıyı kontrol edip tekrar deneyin.'
+                )
+        return results
+
+    translator = GoogleTranslator(source=source_lang, target=target_lang)
     sep = "\n|||S|||\n"
     joined = sep.join(item[1] for item in batch_items)
     results = {}
@@ -475,11 +652,14 @@ def _translate_online_batch_resilient(batch_items):
             except Exception:
                 time.sleep(1.0)
         if not done:
-            results[orig] = masked
+            raise RuntimeError(
+                "Google Translate ücretsiz uç noktasına bu metin için ulaşılamadı; "
+                "çeviri sessizce atlanmadı. İnternet bağlantısını kontrol edip yeniden deneyin."
+            )
     return results
 
 
-def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None):
+def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google"):
     if not lines:
         return []
 
@@ -500,7 +680,9 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
 
     protector = TagAndNameProtector(extra_names=detected_names)
     unique_lines = list(dict.fromkeys(lines))
-    cached_map = tm_db.get_many(unique_lines)
+    engine_scope = model_name if mode == "offline" and model_name else provider
+    cache_scope = f"{mode}:{engine_scope}:source={source_lang}:target={target_lang}"
+    cached_map = tm_db.get_many(unique_lines, scope=cache_scope)
 
     to_translate = []
     new_pairs = {}
@@ -513,7 +695,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
             cached_map[u_line] = u_line
             continue
         low = stripped.lower()
-        if low in COMMON_GAME_TERMS:
+        if source_lang == "en" and target_lang == "tr" and low in COMMON_GAME_TERMS:
             tr_term = COMMON_GAME_TERMS[low]
             cached_map[u_line] = tr_term
             new_pairs[u_line] = tr_term
@@ -544,20 +726,16 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                 "Ne Yapılıyor: ONNX encoder/decoder ağı ve Türkçe sözlük tabloları hazırlanıyor."
             )
             manager = OfflineModelManager(models_dir)
-            manager.load_active_model()
+            manager.load_active_model(model_name)
             chunk_size = 8
             completed = 0
             for i in range(0, len(masked_items), chunk_size):
                 chunk = masked_items[i:i + chunk_size]
-                try:
-                    raw_list = manager.translate_lines([m for _, m in chunk])
-                except Exception:
-                    raw_list = []
-                    for _, m_single in chunk:
-                        try:
-                            raw_list.extend(manager.translate_lines([m_single[:220]]))
-                        except Exception:
-                            raw_list.append(m_single)
+                raw_list = manager.translate_lines([m for _, m in chunk])
+                if len(raw_list) != len(chunk):
+                    raise RuntimeError(
+                        f"Çevrimdışı model {len(chunk)} girdi için {len(raw_list)} çıktı üretti."
+                    )
 
                 for (orig, _), raw_tr in zip(chunk, raw_list):
                     final_tr = protector.unmask(raw_tr, tokens_map[orig])
@@ -565,7 +743,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                     new_pairs[orig] = final_tr
 
                 completed += len(chunk)
-                tm_db.save_many(new_pairs)
+                tm_db.save_many(new_pairs, scope=cache_scope)
                 new_pairs.clear()
                 pct = 32 + int((completed / max(1, total_new)) * 50)
                 sample_tr = cached_map[chunk[-1][0]][:55]
@@ -575,11 +753,12 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                     f"Yerel AI Çeviriyor: {completed} / {total_new}",
                     f"Ne Yapılıyor: Cihaz işlemcisinde nöral çeviri yapılıyor ve SQLite'a kaydediliyor.\nSon Çeviri: \"{sample_tr}\""
                 )
+            manager.close()
         else:
             batches = [masked_items[i:i + 25] for i in range(0, len(masked_items), 25)]
             completed = 0
-            with ThreadPoolExecutor(max_workers=5) as pool:
-                futures = {pool.submit(_translate_online_batch_resilient, b): b for b in batches}
+            with ThreadPoolExecutor(max_workers=(3 if provider == "mymemory" else 5)) as pool:
+                futures = {pool.submit(_translate_online_batch_resilient, b, source_lang, target_lang, provider): b for b in batches}
                 for fut in as_completed(futures):
                     batch = futures[fut]
                     batch_res = fut.result()
@@ -589,9 +768,9 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                         new_pairs[orig] = final_tr
 
                     completed += len(batch)
-                    if len(new_pairs) >= 50:
-                        tm_db.save_many(new_pairs)
-                        new_pairs.clear()
+                    # Commit each completed batch so a later network error never loses prior work.
+                    tm_db.save_many(new_pairs, scope=cache_scope)
+                    new_pairs.clear()
 
                     pct = 32 + int((completed / max(1, total_new)) * 50)
                     sample_tr = cached_map.get(batch[-1][0], "")[:55]
@@ -602,14 +781,126 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                         f"Ne Yapılıyor: 5 paralel kanal ile cümleler çevrilip etiketler geri yerleştiriliyor.\nSon Çeviri: \"{sample_tr}\""
                     )
 
-        tm_db.save_many(new_pairs)
+        tm_db.save_many(new_pairs, scope=cache_scope)
 
     tm_db.close()
     return [cached_map.get(ln, ln) for ln in lines]
 
 
-def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/data/local/tmp/ceviri_work", models_dir="/sdcard/OyunCevirici/models", log_cb=None):
+
+def test_offline_model(models_dir, model_name=None):
+    """Run a real English-to-Turkish smoke test; file presence alone is not success."""
+    manager = OfflineModelManager(models_dir)
+    loaded_root = manager.load_active_model(model_name)
+    sample = "Hello, how are you?"
     try:
+        result = manager.translate_lines([sample])
+    finally:
+        manager.close()
+    if len(result) != 1 or not isinstance(result[0], str) or not result[0].strip():
+        raise RuntimeError("Model test başarısız: model boş veya geçersiz çıktı üretti.")
+    if result[0].strip().casefold() == sample.casefold():
+        raise RuntimeError(
+            "Model dosyaları bulundu ancak örnek cümle çevrilmedi. "
+            "Tokenizer, model mimarisi veya kaynak/hedef dil eşleşmiyor olabilir."
+        )
+    return f"TEST BAŞARILI | Model: {os.path.basename(loaded_root)} | Girdi: {sample} | Çıktı: {result[0]}"
+
+
+def _find_engine_root(work_dir, candidates, extensions):
+    """Check known game resource roots instead of recursively scanning the whole APK."""
+    wanted = tuple(ext.lower() for ext in extensions)
+    for relative in candidates:
+        root = os.path.join(work_dir, relative)
+        if not os.path.isdir(root):
+            continue
+        for current, dirs, files in os.walk(root):
+            dirs[:] = [
+                d for d in dirs
+                if not d.startswith(".")
+                and d.lower() not in {
+                    "common", "renpy", "node_modules", "cache", "caches",
+                    "audio", "bgm", "se", "voice", "voices", "movies",
+                    "video", "videos", "fonts", "screenshots",
+                }
+            ]
+            if any(name.lower().endswith(wanted) for name in files):
+                return root
+    return None
+
+
+def _safe_extract_apk(apk_path, work_dir, log_cb=None):
+    """Extract an APK only after validating every ZIP path and entry."""
+    root = os.path.realpath(work_dir)
+    os.makedirs(root, exist_ok=True)
+    seen = set()
+    total_size = 0
+    max_total_size = 8 * 1024 * 1024 * 1024
+    max_file_size = 2 * 1024 * 1024 * 1024
+
+    with zipfile.ZipFile(apk_path, "r") as zf:
+        members = zf.infolist()
+        if not members:
+            raise ValueError("APK arşivi boş.")
+        for info in members:
+            name = info.filename.replace("\\", "/")
+            parts = [part for part in name.split("/") if part not in ("", ".")]
+            if (not name or name.startswith("/") or re.match(r"^[A-Za-z]:", name)
+                    or any(part == ".." for part in name.split("/"))):
+                raise ValueError(f"Güvensiz APK dosya yolu reddedildi: {info.filename[:100]}")
+            normalized = "/".join(parts)
+            if normalized in seen:
+                raise ValueError(f"APK içinde yinelenen dosya yolu bulundu: {normalized[:100]}")
+            seen.add(normalized)
+            mode = (info.external_attr >> 16) & 0xFFFF
+            if stat.S_ISLNK(mode):
+                raise ValueError(f"APK içinde sembolik bağlantı reddedildi: {normalized[:100]}")
+            if info.flag_bits & 0x1:
+                raise ValueError("Şifrelenmiş ZIP girdileri APK içinde desteklenmiyor.")
+            if info.file_size > max_file_size:
+                raise ValueError(f"APK içindeki dosya izin verilen boyutu aşıyor: {normalized[:100]}")
+            total_size += info.file_size
+            if total_size > max_total_size:
+                raise ValueError("APK açıldığında 8 GB sınırını aşıyor; olası ZIP bombası veya aşırı büyük arşiv.")
+            if info.file_size and info.compress_size == 0:
+                raise ValueError(f"Geçersiz sıkıştırma boyutu: {normalized[:100]}")
+            if info.compress_size and info.file_size / info.compress_size > 1000:
+                raise ValueError(f"Şüpheli sıkıştırma oranı nedeniyle dosya reddedildi: {normalized[:100]}")
+
+        total_files = max(1, len(members))
+        for idx, info in enumerate(members, start=1):
+            name = info.filename.replace("\\", "/")
+            parts = [part for part in name.split("/") if part not in ("", ".")]
+            destination = os.path.realpath(os.path.join(root, *parts))
+            if os.path.commonpath((root, destination)) != root:
+                raise ValueError(f"APK dışına çıkan dosya yolu reddedildi: {info.filename[:100]}")
+            if info.is_dir() or name.endswith("/"):
+                os.makedirs(destination, exist_ok=True)
+            else:
+                os.makedirs(os.path.dirname(destination), exist_ok=True)
+                with zf.open(info, "r") as source, open(destination, "wb") as target:
+                    shutil.copyfileobj(source, target, length=1024 * 1024)
+                permissions = (info.external_attr >> 16) & 0o777
+                if permissions:
+                    os.chmod(destination, permissions)
+            if idx % 100 == 0 or idx == total_files:
+                pct = 2 + int((idx / total_files) * 23)
+                _emit_progress(
+                    log_cb,
+                    pct,
+                    f"APK çıkartılıyor: {idx} / {total_files} dosya",
+                    f"Ne Yapılıyor: Doğrulanmış oyun kaynakları geçici klasöre açılıyor ({name[-44:]})."
+                )
+
+    if not os.path.isfile(os.path.join(root, "AndroidManifest.xml")):
+        raise ValueError("Seçilen ZIP dosyası geçerli bir Android APK değil: AndroidManifest.xml bulunamadı.")
+    return len(members), total_size
+
+
+def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/data/local/tmp/ceviri_work", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google"):
+    try:
+        if mode == "offline" and (source_lang != "en" or target_lang != "tr"):
+            raise ValueError("Seçilen çevrimdışı ONNX modelinin doğrulanmış dil çifti İngilizce → Türkçe. Diğer dil çiftleri için çevrimiçi motor seçin veya o dil çiftine ait bir model yükleyin.")
         if os.path.exists(work_dir):
             shutil.rmtree(work_dir, ignore_errors=True)
         os.makedirs(work_dir, exist_ok=True)
@@ -620,20 +911,13 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             "APK paketi açılıyor...",
             f"Ne Yapılıyor: {os.path.basename(apk_path)} arşivinin içindekiler listesi okunuyor."
         )
-        with zipfile.ZipFile(apk_path, 'r') as zf:
-            members = zf.infolist()
-            total_files = max(1, len(members))
-            for idx, member in enumerate(members, start=1):
-                zf.extract(member, work_dir)
-                if idx % 100 == 0 or idx == total_files:
-                    pct = 2 + int((idx / total_files) * 23)
-                    short_name = member.filename[-44:]
-                    _emit_progress(
-                        log_cb,
-                        pct,
-                        f"APK çıkartılıyor: {idx} / {total_files} dosya",
-                        f"Ne Yapılıyor: Oyun kaynakları geçici klasöre açılıyor ({short_name})."
-                    )
+        extracted_count, extracted_bytes = _safe_extract_apk(apk_path, work_dir, log_cb)
+        _emit_progress(
+            log_cb,
+            25,
+            f"APK açıldı: {extracted_count} dosya",
+            f"Ne Yapılıyor: {extracted_bytes / (1024 * 1024):.1f} MB içerik güvenli biçimde çıkarıldı."
+        )
 
         _emit_progress(
             log_cb,
@@ -642,13 +926,30 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             "Ne Yapılıyor: Klasör yapısı taranarak Ren'Py, HTML, RPG Maker veya Kirikiri motoru aranıyor."
         )
 
-        renpy_dir = os.path.join(work_dir, "assets", "x-game")
-        www_dir = os.path.join(work_dir, "assets", "www")
+        renpy_dir = _find_engine_root(
+            work_dir,
+            ("assets/x-game", "assets/game", "game", "renpy/game"),
+            (".rpy", ".rpyc", ".rpa"),
+        )
+        www_dir = _find_engine_root(
+            work_dir,
+            ("assets/www", "www", "assets/html", "html", "game/www", "assets/data", "game/data", "assets/game", "game"),
+            (".html", ".htm", ".ks", ".json"),
+        )
 
         def translator_fn(lines):
-            return translate_text_list(lines, mode=mode, models_dir=models_dir, log_cb=log_cb)
+            return translate_text_list(
+                lines,
+                mode=mode,
+                models_dir=models_dir,
+                log_cb=log_cb,
+                model_name=model_name,
+                source_lang=source_lang,
+                target_lang=target_lang,
+                provider=provider,
+            )
 
-        if os.path.exists(renpy_dir):
+        if renpy_dir:
             engine = "Ren'Py"
             _emit_progress(
                 log_cb,
@@ -656,15 +957,45 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
                 "Motor bulundu: Ren'Py",
                 "Ne Yapılıyor: assets/x-game altındaki .rpy ve derlenmiş .rpyc senaryo dosyaları açılıyor."
             )
-            process_renpy_game(renpy_dir, translator_fn)
-        elif os.path.exists(www_dir):
+            def report_renpy_filter_stats(stats):
+                total_candidates = stats.get("total_candidates", 0)
+                accepted = stats.get("unique_accepted", 0)
+                _emit_progress(
+                    log_cb,
+                    29,
+                    f"Ren'Py metin havuzu filtrelendi ({accepted} satır)",
+                    (
+                        f"Ne Yapılıyor: {stats.get('files_scanned', 0)} script dosyası tarandı; "
+                        f"{total_candidates} metin adayı içinden {accepted} benzersiz diyalog kabul edildi. "
+                        f"Tekrarlar ve filtrelenen metinler ayrıştırıldı."
+                    )
+                )
+
+            renpy_stats = process_renpy_game(
+                renpy_dir, translator_fn, progress_cb=report_renpy_filter_stats
+            )
+        elif www_dir:
             _emit_progress(
                 log_cb,
                 28,
                 "Motor bulundu: HTML / RPG Maker / Tyrano",
                 "Ne Yapılıyor: assets/www altındaki diyalog JSON, HTML ve .ks sahne dosyaları okunuyor."
             )
-            engine = process_html_game(www_dir, translator_fn)
+            def report_html_filter_stats(stats):
+                _emit_progress(
+                    log_cb,
+                    29,
+                    f"HTML metin havuzu hazırlandı ({stats.get('text_candidates', 0)} aday)",
+                    (
+                        f"Ne Yapılıyor: {stats.get('files_scanned', 0)} dosya incelendi; "
+                        f"HTML: {stats.get('html_files', 0)}, JSON: {stats.get('json_files', 0)}, "
+                        f"Tyrano .ks: {stats.get('ks_files', 0)}."
+                    )
+                )
+
+            engine = process_html_game(
+                www_dir, translator_fn, progress_cb=report_html_filter_stats
+            )
         else:
             classic_engine = detect_and_process_classic_engines(work_dir, translator_fn)
             if classic_engine:

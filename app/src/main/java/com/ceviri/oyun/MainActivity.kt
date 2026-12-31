@@ -23,6 +23,7 @@ import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
+import com.android.apksig.ApkVerifier
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
@@ -46,6 +47,7 @@ class MainActivity : AppCompatActivity() {
     private var selectedOfflineModelName: String? = null
     private var isTranslating: Boolean = false
     private var lastErrorCode: String = ""
+    private var lastProgressPercent: Int = 0
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var topHeaderBar: LinearLayout
@@ -60,12 +62,24 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pageModels: LinearLayout
     private lateinit var pageReadyApks: LinearLayout
     private lateinit var pageSystem: LinearLayout
+    private lateinit var pageDiagnostics: LinearLayout
 
     private lateinit var gameInfoCard: LinearLayout
     private lateinit var gameIconView: ImageView
     private lateinit var gameNameText: TextView
     private lateinit var gameMetaText: TextView
     private lateinit var btnSelectApk: Button
+    private lateinit var languageCard: LinearLayout
+    private lateinit var sourceLangSpinner: Spinner
+    private lateinit var targetLangSpinner: Spinner
+    private lateinit var onlineProviderSpinner: Spinner
+    private lateinit var homeModelSpinner: Spinner
+    private val languageOptions = listOf(
+        "English" to "en", "Deutsch (Almanca)" to "de", "Türkçe" to "tr",
+        "Français" to "fr", "Español" to "es", "Italiano" to "it",
+        "Português" to "pt", "Русский" to "ru", "日本語" to "ja",
+        "한국어" to "ko", "中文 (简体)" to "zh-CN", "العربية" to "ar"
+    )
     private lateinit var modeCard: LinearLayout
     private lateinit var modeTitleText: TextView
     private lateinit var modeGroup: RadioGroup
@@ -87,6 +101,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modelsHeaderCard: LinearLayout
     private lateinit var modelsDescText: TextView
     private lateinit var btnImportModel: Button
+    private lateinit var btnTestModel: Button
     private lateinit var modelsListContainer: LinearLayout
 
     private lateinit var readyHeaderCard: LinearLayout
@@ -112,6 +127,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var navBtnModels: Button
     private lateinit var navBtnReadyApks: Button
     private lateinit var navBtnSystem: Button
+    private lateinit var navBtnDiagnostics: Button
+    private lateinit var diagnosticsSummaryText: TextView
+    private lateinit var diagnosticsLogView: TextView
+    private lateinit var diagnosticsLogScrollView: ScrollView
 
     private val pickApkLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) hideLoading()
@@ -194,14 +213,15 @@ class MainActivity : AppCompatActivity() {
                     zipFile.delete()
 
                     runOnUiThread {
-                        updateProgress(100, "Çevrimdışı model başarıyla kuruldu!", "Ne Yapılıyor: Yapay zeka modeli kuruldu ve kullanıma hazır.")
-                        appendLog("[BAŞARILI] Çevrimdışı yapay zeka modeli doğrulandı ve kuruldu.")
+                        updateProgress(0, "Model paketi içe aktarıldı — gerçek test bekliyor", "Ne Yapılıyor: Dosya yapısı kontrol edildi. Modelin gerçekten çeviri yaptığı, Modeller sekmesindeki test tamamlanana kadar doğrulanmış sayılmayacak.")
+                        appendLog("[MODEL] Paket içe aktarıldı. Gerçek çeviri testi henüz yapılmadı.")
                         refreshInstalledModelsList()
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
                         updateProgress(0, "Model Yükleme Başarısız!", e.message ?: "Bilinmeyen hata")
-                        showErrorSolver("MODEL_IMPORT", "Model Paketi Hatası", e.message ?: "ZIP içinde encoder_model.onnx, decoder_model.onnx, vocab.json ve config.json bulunamadı.")
+                        switchTab(0)
+                        showErrorSolver("MODEL_IMPORT", "Model Paketi Hatası", e.message ?: "ZIP içinde desteklenen encoder/decoder ve tokenizer dosyaları bulunamadı.")
                         appendLog("[HATA] ${e.message ?: "Bilinmeyen model hatası."}")
                     }
                 }
@@ -243,6 +263,7 @@ class MainActivity : AppCompatActivity() {
         shizukuEnabledByUser = prefs.getBoolean("shizuku_enabled", true)
 
         buildUI()
+        loadPersistedLogs()
         applyTheme()
         switchTab(0)
         refreshInstalledModelsList()
@@ -367,11 +388,13 @@ class MainActivity : AppCompatActivity() {
         buildModelsTab()
         buildReadyApksTab()
         buildSystemTab()
+        buildDiagnosticsTab()
 
         scrollContent.addView(pageTranslate)
         scrollContent.addView(pageModels)
         scrollContent.addView(pageReadyApks)
         scrollContent.addView(pageSystem)
+        scrollContent.addView(pageDiagnostics)
         pageScroll.addView(scrollContent)
         rootContainer.addView(pageScroll)
 
@@ -384,15 +407,17 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        navBtnTranslate = createNavButton("Çeviri", 0)
-        navBtnModels = createNavButton("Modeller", 1)
-        navBtnReadyApks = createNavButton("Hazır APK", 2)
-        navBtnSystem = createNavButton("Sistem", 3)
+        navBtnTranslate = createNavButton("⌂\nÇeviri", 0)
+        navBtnModels = createNavButton("✧\nModeller", 1)
+        navBtnReadyApks = createNavButton("▣\nAPK", 2)
+        navBtnSystem = createNavButton("⚙\nSistem", 3)
+        navBtnDiagnostics = createNavButton("⚠\nHata", 4)
 
         bottomNavBar.addView(navBtnTranslate)
         bottomNavBar.addView(navBtnModels)
         bottomNavBar.addView(navBtnReadyApks)
         bottomNavBar.addView(navBtnSystem)
+        bottomNavBar.addView(navBtnDiagnostics)
         rootContainer.addView(bottomNavBar)
 
         setContentView(rootContainer)
@@ -401,11 +426,13 @@ class MainActivity : AppCompatActivity() {
     private fun createNavButton(label: String, index: Int): Button {
         return Button(this).apply {
             text = label
-            textSize = 11f
+            textSize = 10f
+            gravity = Gravity.CENTER
             isAllCaps = false
-            setPadding(6, 0, 6, 0)
-            layoutParams = LinearLayout.LayoutParams(0, 96, 1f).apply {
-                setMargins(6, 0, 6, 0)
+            setPadding(2, 0, 2, 0)
+            minWidth = 0
+            layoutParams = LinearLayout.LayoutParams(0, 104, 1f).apply {
+                setMargins(3, 0, 3, 0)
             }
             setOnClickListener { switchTab(index) }
         }
@@ -417,9 +444,11 @@ class MainActivity : AppCompatActivity() {
         pageModels.visibility = if (index == 1) View.VISIBLE else View.GONE
         pageReadyApks.visibility = if (index == 2) View.VISIBLE else View.GONE
         pageSystem.visibility = if (index == 3) View.VISIBLE else View.GONE
+        pageDiagnostics.visibility = if (index == 4) View.VISIBLE else View.GONE
         if (index == 1) refreshInstalledModelsList()
         if (index == 2) refreshReadyApksList()
         if (index == 3) updateStorageStatusUI()
+        if (index == 4) diagnosticsLogScrollView.post { diagnosticsLogScrollView.fullScroll(View.FOCUS_DOWN) }
         applyTheme()
     }
     private fun buildTranslateTab() {
@@ -492,6 +521,62 @@ class MainActivity : AppCompatActivity() {
         }
         pageTranslate.addView(btnSelectApk)
 
+        languageCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 20, 24, 20)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, 16) }
+        }
+        val languageTitle = TextView(this).apply {
+            text = "2. KAYNAK VE HEDEF DİL"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, 12)
+            setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
+        }
+        val languageRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val sourceColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val targetColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        sourceLangSpinner = Spinner(this)
+        targetLangSpinner = Spinner(this)
+        val languageNames = languageOptions.map { it.first }
+        val languageAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, languageNames).also {
+            it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        sourceLangSpinner.adapter = languageAdapter
+        targetLangSpinner.adapter = languageAdapter
+        val savedPrefs = getSharedPreferences("red_game_prefs", Context.MODE_PRIVATE)
+        sourceLangSpinner.setSelection(savedPrefs.getInt("source_lang_index", 0).coerceIn(languageOptions.indices))
+        targetLangSpinner.setSelection(savedPrefs.getInt("target_lang_index", 2).coerceIn(languageOptions.indices))
+        sourceColumn.addView(TextView(this).apply {
+            text = "Şu dilden"
+            textSize = 11f
+            setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
+        })
+        sourceColumn.addView(sourceLangSpinner)
+        targetColumn.addView(TextView(this).apply {
+            text = "Şu dile"
+            textSize = 11f
+            setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
+        })
+        targetColumn.addView(targetLangSpinner)
+        languageRow.addView(sourceColumn)
+        languageRow.addView(targetColumn)
+        languageCard.addView(languageTitle)
+        languageCard.addView(languageRow)
+        pageTranslate.addView(languageCard)
+
         modeCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 20, 24, 20)
@@ -502,7 +587,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         modeTitleText = TextView(this).apply {
-            text = "2. ÇEVİRİ MOTORU SEÇİMİ"
+            text = "3. ÇEVİRİ MOTORU / MODELİ"
             textSize = 12f
             setTypeface(null, Typeface.BOLD)
             setPadding(0, 0, 0, 8)
@@ -512,12 +597,12 @@ class MainActivity : AppCompatActivity() {
             orientation = RadioGroup.VERTICAL
             radioOnline = RadioButton(this@MainActivity).apply {
                 id = 1
-                text = "Çevrimiçi Motor (Ücretsiz & Hızlı)"
+                text = "Çevrimiçi Motor (Google / MyMemory)"
                 isChecked = true
             }
             radioOffline = RadioButton(this@MainActivity).apply {
                 id = 2
-                text = "Çevrimdışı Yerel AI (OPUS-MT / ONNX)"
+                text = "Çevrimdışı Yerel Model (ONNX)"
             }
             addView(radioOnline)
             addView(radioOffline)
@@ -525,10 +610,56 @@ class MainActivity : AppCompatActivity() {
 
         modeCard.addView(modeTitleText)
         modeCard.addView(modeGroup)
+
+        val onlineProviderLabel = TextView(this).apply {
+            text = "Çevrimiçi ücretsiz çeviri motoru"
+            textSize = 11f
+            setPadding(0, 12, 0, 4)
+            setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
+        }
+        onlineProviderSpinner = Spinner(this)
+        val providerAdapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_item,
+            listOf("Google Translate — ücretsiz", "MyMemory — ücretsiz")
+        ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        onlineProviderSpinner.adapter = providerAdapter
+        onlineProviderSpinner.setSelection(savedPrefs.getInt("online_provider_index", 0).coerceIn(0, 1))
+
+        val homeModelLabel = TextView(this).apply {
+            text = "Yüklü çevrimdışı model"
+            textSize = 11f
+            setPadding(0, 12, 0, 4)
+            setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
+        }
+        homeModelSpinner = Spinner(this)
+        homeModelSpinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_item, listOf("Model yükleniyor…")
+        ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        homeModelSpinner.isEnabled = false
+        homeModelSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val chosen = parent?.getItemAtPosition(position)?.toString().orEmpty()
+                if (chosen.isNotBlank() && !chosen.startsWith("Model yok") && !chosen.startsWith("Model yükleniyor")) {
+                    selectedOfflineModelName = chosen
+                }
+            }
+        }
+        modeCard.addView(onlineProviderLabel)
+        modeCard.addView(onlineProviderSpinner)
+        modeCard.addView(homeModelLabel)
+        modeCard.addView(homeModelSpinner)
+        val translationNote = TextView(this).apply {
+            text = "Argo ve küfür için uygulama tarafında sansür filtresi uygulanmaz. Özel isimler ve oyun değişkenleri korunur; tekrar eden cümleler çeviri hafızasından kullanılır. Sonuç seçilen çeviri servisinin/modelin kalitesine bağlıdır."
+            textSize = 11f
+            setPadding(0, 12, 0, 0)
+            setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
+        }
+        modeCard.addView(translationNote)
         pageTranslate.addView(modeCard)
 
         btnStart = Button(this).apply {
-            text = "3. TÜRKÇEYE ÇEVİR VE APK OLUŞTUR"
+            text = "4. ÇEVİR VE APK OLUŞTUR"
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -663,11 +794,17 @@ class MainActivity : AppCompatActivity() {
         errorSolverTitle.text = "⚠ $title"
         errorSolverBody.text = detail
         btnAutoFixRetry.text = when (code) {
-            "NO_MODEL" -> "🌐 ÇEVRİMİÇİ MOTORA GEÇ VE DEVAM ET"
-            "LOW_SPACE" -> "🧹 ARTIKLARI TEMİZLE, HARİCİ DİSKE TAŞI VE DENE"
-            "NET_ERR" -> "🔄 ÖNBELLEKTEN DEVAM ET VE TEKRAR DENE"
+            "NO_MODEL", "MODEL_ERR" -> "🌐 ÇEVRİMİÇİ MOTORA GEÇ VE TEKRAR DENE"
+            "LOW_SPACE" -> "🧹 GEÇİCİ DOSYALARI TEMİZLE VE TEKRAR DENE"
+            "NET_ERR" -> "🔄 KAYDEDİLEN ÇEVİRİLERİ KORU VE TEKRAR DENE"
             "SIGN_ERR" -> "🔏 64-BİT V2 İLE YENİDEN İMZALA"
-            else -> "🔧 OTOMATİK ONAR VE TEKRAR DENE"
+            "ARCHIVE_ERR", "STORAGE_COPY" -> "📂 APK DOSYASINI YENİDEN SEÇ"
+            "MODEL_IMPORT" -> "🧠 MODEL ZIP DOSYASINI YENİDEN SEÇ"
+            "ENGINE_ERR" -> "ℹ DESTEKLENEN MOTOR BİLGİSİNİ GÖR"
+            else -> "🔧 TEMİZ ÇALIŞMA ALANIYLA TEKRAR DENE"
+        }
+        if (::diagnosticsSummaryText.isInitialized) {
+            diagnosticsSummaryText.text = "$title\n\n$detail"
         }
         errorSolverCard.visibility = View.VISIBLE
     }
@@ -701,6 +838,29 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        if (lastErrorCode == "MODEL_IMPORT") {
+            importModelLauncher.launch("application/zip")
+            return
+        }
+        if (lastErrorCode == "STORAGE_COPY") {
+            selectedApkFile = null
+            btnStart.isEnabled = false
+            pickApkLauncher.launch("application/vnd.android.package-archive")
+            return
+        }
+        if (lastErrorCode == "ARCHIVE_ERR") {
+            selectedApkFile = null
+            btnStart.isEnabled = false
+            showLoading("APK dosyasını yeniden seçin...")
+            pickApkLauncher.launch("application/vnd.android.package-archive")
+            return
+        }
+        if (lastErrorCode == "ENGINE_ERR") {
+            switchTab(4)
+            Toast.makeText(this, "Bu APK'nın kaynak yapısı henüz desteklenmiyor. Tanı günlüğü açıldı.", Toast.LENGTH_LONG).show()
+            return
+        }
+
         File(cacheDir, "work_dir").deleteRecursively()
         File(cacheDir, "translated_unsigned.apk").delete()
         getExternalFilesDir("temp_workspace")?.listFiles()?.forEach {
@@ -708,9 +868,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         when (lastErrorCode) {
-            "NO_MODEL" -> {
+            "NO_MODEL", "MODEL_ERR" -> {
                 radioOnline.isChecked = true
-                appendLog("[ONARIM] Çevrimdışı model eksik olduğu için Çevrimiçi Motora geçildi.")
+                appendLog("[ONARIM] Çevrimdışı model doğrulanamadı; kullanıcı onayıyla Çevrimiçi Motora geçildi.")
             }
             "LOW_SPACE" -> {
                 val freeMb = getFreeSpaceMb(getBestTempDir())
@@ -749,7 +909,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         modelsDescText = TextView(this).apply {
-            text = "İnternetsiz çeviri için ONNX formatındaki OPUS-MT .zip paketlerini içe aktarın ve yönetin."
+            text = "Model paketini içe aktarın, seçin ve gerçek İngilizce → Türkçe örnek çeviriyle test edin. Dosyaların bulunması tek başına çalıştığını kanıtlamaz."
             textSize = 12f
             setPadding(0, 6, 0, 14)
         }
@@ -765,15 +925,59 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { importModelLauncher.launch("application/zip") }
         }
 
+        btnTestModel = Button(this).apply {
+            text = "✓ Seçili Modeli Gerçek Çeviriyle Test Et"
+            textSize = 13f
+            isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                96
+            ).apply { setMargins(0, 10, 0, 0) }
+            setOnClickListener { testSelectedOfflineModel() }
+        }
+
         modelsHeaderCard.addView(mTitle)
         modelsHeaderCard.addView(modelsDescText)
         modelsHeaderCard.addView(btnImportModel)
+        modelsHeaderCard.addView(btnTestModel)
         pageModels.addView(modelsHeaderCard)
 
         modelsListContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
         pageModels.addView(modelsListContainer)
+    }
+
+    private fun testSelectedOfflineModel() {
+        val modelName = selectedOfflineModelName
+        if (modelName.isNullOrBlank()) {
+            Toast.makeText(this, "Önce bir çevrimdışı model içe aktarın.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        btnTestModel.isEnabled = false
+        modelsDescText.text = "Model test ediliyor: gerçek İngilizce → Türkçe çeviri deneniyor..."
+        appendLog("[MODEL TEST] $modelName için gerçek çeviri testi başlatıldı.")
+        thread {
+            try {
+                val bridge = Python.getInstance().getModule("engine_bridge")
+                val modelsDir = File(filesDir, "ai_models").absolutePath
+                val result = bridge.callAttr("test_offline_model", modelsDir, modelName).toString()
+                runOnUiThread {
+                    modelsDescText.text = result
+                    appendLog("[MODEL TEST BAŞARILI] $result")
+                    Toast.makeText(this, "Model gerçek çeviri üretti.", Toast.LENGTH_LONG).show()
+                    btnTestModel.isEnabled = true
+                }
+            } catch (e: Exception) {
+                val detail = e.message ?: "Model testinde bilinmeyen hata."
+                runOnUiThread {
+                    modelsDescText.text = "Model doğrulanamadı: $detail"
+                    appendLog("[MODEL TEST BAŞARISIZ] $detail")
+                    Toast.makeText(this, "Model testi başarısız. Ayrıntılar Günlükte.", Toast.LENGTH_LONG).show()
+                    btnTestModel.isEnabled = true
+                }
+            }
+        }
     }
 
     private fun buildReadyApksTab() {
@@ -964,6 +1168,77 @@ class MainActivity : AppCompatActivity() {
 
         logScrollView.addView(logTextView)
         pageSystem.addView(logScrollView)
+    }
+
+    private fun buildDiagnosticsTab() {
+        pageDiagnostics = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+
+        val summaryCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 20, 24, 20)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, 14) }
+        }
+
+        val heading = TextView(this).apply {
+            text = "Hata Merkezi ve Sistem Günlüğü"
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+        }
+        diagnosticsSummaryText = TextView(this).apply {
+            text = "Henüz hata yok. İşlem adımları ve gerçek sayaçlar burada görüntülenecek."
+            textSize = 12f
+            setPadding(0, 8, 0, 14)
+        }
+
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val copyButton = Button(this).apply {
+            text = "Günlüğü Kopyala"
+            textSize = 11f
+            isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(0, 88, 1f).apply { setMargins(0, 0, 6, 0) }
+            setOnClickListener {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("RedGameTranslateLogs", diagnosticsLogView.text))
+                Toast.makeText(this@MainActivity, "Günlük panoya kopyalandı.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val clearButton = Button(this).apply {
+            text = "Günlüğü Temizle"
+            textSize = 11f
+            isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(0, 88, 1f).apply { setMargins(6, 0, 0, 0) }
+            setOnClickListener {
+                diagnosticsLogView.text = "[SİSTEM] Günlük kullanıcı tarafından temizlendi.\n"
+                logTextView.text = diagnosticsLogView.text
+                File(filesDir, "logs/red_game_translate.log").delete()
+                appendLog("[SİSTEM] Yeni günlük oturumu başlatıldı.")
+            }
+        }
+        actions.addView(copyButton)
+        actions.addView(clearButton)
+        summaryCard.addView(heading)
+        summaryCard.addView(diagnosticsSummaryText)
+        summaryCard.addView(actions)
+        pageDiagnostics.addView(summaryCard)
+
+        diagnosticsLogScrollView = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 560)
+            setPadding(20, 18, 20, 18)
+        }
+        diagnosticsLogView = TextView(this).apply {
+            text = "[SİSTEM] Red Game Translate tanı günlüğü hazır.\n"
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+        }
+        diagnosticsLogScrollView.addView(diagnosticsLogView)
+        pageDiagnostics.addView(diagnosticsLogScrollView)
     }
 
     private fun updateGameInfoCard(apkFile: File) {
@@ -1191,14 +1466,31 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
             }
             modelsListContainer.addView(emptyCard)
-            radioOffline.text = "Çevrimdışı Yerel AI (Model Yok)"
+            radioOffline.text = "Çevrimdışı Yerel Model (Model Yok)"
+            radioOffline.isEnabled = false
+            if (::homeModelSpinner.isInitialized) {
+                homeModelSpinner.adapter = ArrayAdapter(
+                    this, android.R.layout.simple_spinner_item,
+                    listOf("Model yok — Modeller sekmesinden ekleyin")
+                ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+                homeModelSpinner.isEnabled = false
+            }
             return
         }
 
         if (selectedOfflineModelName == null || models.none { it.name == selectedOfflineModelName }) {
             selectedOfflineModelName = models.first().name
         }
-        radioOffline.text = "Çevrimdışı Yerel AI (Aktif: $selectedOfflineModelName)"
+        radioOffline.text = "Çevrimdışı Yerel Model (Aktif: $selectedOfflineModelName)"
+        radioOffline.isEnabled = true
+        if (::homeModelSpinner.isInitialized) {
+            val modelNames = models.map { it.name }
+            homeModelSpinner.adapter = ArrayAdapter(
+                this, android.R.layout.simple_spinner_item, modelNames
+            ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            homeModelSpinner.isEnabled = true
+            homeModelSpinner.setSelection(modelNames.indexOf(selectedOfflineModelName).coerceAtLeast(0))
+        }
 
         for (dir in models) {
             val sizeMb = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } / (1024 * 1024)
@@ -1305,6 +1597,7 @@ class MainActivity : AppCompatActivity() {
         btnSelectApk.setTextColor(titleCol)
         btnSelectApk.background = makeRoundedCard(if (isDarkMode) "#222630" else "#FFFFFF", cardBorder, 20f)
 
+        languageCard.background = makeRoundedCard(cardBg, cardBorder, 22f)
         modeCard.background = makeRoundedCard(cardBg, cardBorder, 22f)
         modeTitleText.setTextColor(subCol)
         radioOnline.setTextColor(titleCol)
@@ -1327,6 +1620,8 @@ class MainActivity : AppCompatActivity() {
         modelsDescText.setTextColor(subCol)
         btnImportModel.setTextColor(titleCol)
         btnImportModel.background = makeRoundedCard(if (isDarkMode) "#222630" else "#F5F1EB", cardBorder, 18f)
+        btnTestModel.setTextColor(Color.WHITE)
+        btnTestModel.background = makeRoundedCard("#1F6F4A", "#18583B", 18f)
 
         readyHeaderCard.background = makeRoundedCard(cardBg, cardBorder, 22f)
         readyTitleText.setTextColor(titleCol)
@@ -1348,7 +1643,13 @@ class MainActivity : AppCompatActivity() {
         logScrollView.background = makeRoundedCard("#0D0E11", "#2B303A", 20f)
         logTextView.setTextColor(Color.parseColor("#D8DEE9"))
 
-        val navButtons = listOf(navBtnTranslate, navBtnModels, navBtnReadyApks, navBtnSystem)
+        if (::diagnosticsSummaryText.isInitialized) diagnosticsSummaryText.setTextColor(subCol)
+        if (::diagnosticsLogView.isInitialized) {
+            diagnosticsLogView.setTextColor(Color.parseColor("#D8DEE9"))
+            diagnosticsLogScrollView.background = makeRoundedCard("#0D0E11", "#2B303A", 20f)
+        }
+
+        val navButtons = listOf(navBtnTranslate, navBtnModels, navBtnReadyApks, navBtnSystem, navBtnDiagnostics)
         navButtons.forEachIndexed { idx, btn ->
             val active = idx == activeTabIndex
             btn.setTextColor(if (active) Color.WHITE else subCol)
@@ -1365,19 +1666,63 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun appendLog(message: String) {
-        val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+        val line = "[$time] $message\n"
+        synchronized(this) {
+            try {
+                val dir = File(filesDir, "logs")
+                if (!dir.exists()) dir.mkdirs()
+                val file = File(dir, "red_game_translate.log")
+                if (file.exists() && file.length() > 1024L * 1024L) {
+                    val previous = File(dir, "red_game_translate.log.1")
+                    if (previous.exists()) previous.delete()
+                    file.renameTo(previous)
+                }
+                file.appendText(line, Charsets.UTF_8)
+            } catch (_: Exception) { }
+        }
         runOnUiThread {
-            logTextView.append("\n[$time] $message\n")
-            logScrollView.post { logScrollView.fullScroll(View.FOCUS_DOWN) }
+            if (::logTextView.isInitialized) {
+                logTextView.append(line)
+                logScrollView.post { logScrollView.fullScroll(View.FOCUS_DOWN) }
+            }
+            if (::diagnosticsLogView.isInitialized) {
+                diagnosticsLogView.append(line)
+                diagnosticsLogScrollView.post { diagnosticsLogScrollView.fullScroll(View.FOCUS_DOWN) }
+            }
+        }
+    }
+
+    private fun loadPersistedLogs() {
+        try {
+            val file = File(filesDir, "logs/red_game_translate.log")
+            if (!file.exists()) return
+            val content = file.readText(Charsets.UTF_8).takeLast(100_000)
+            logTextView.text = content
+            diagnosticsLogView.text = content
+        } catch (e: Exception) {
+            appendLog("[UYARI] Önceki günlük okunamadı: ${e.message}")
         }
     }
 
     private fun updateProgress(percent: Int, text: String, detail: String = "") {
         runOnUiThread {
-            val safePct = percent.coerceIn(0, 100)
-            progressBar.progress = safePct
-            progressPercentText.text = "%$safePct"
+            if (isTranslating && percent in 0..99 && percent < lastProgressPercent) {
+                // Some engines report a new file's local counter. Show an honest spinner
+                // instead of making the overall progress bar jump backwards or lie.
+                progressBar.isIndeterminate = true
+                progressPercentText.text = "…"
+            } else {
+                progressBar.isIndeterminate = false
+                val safePct = percent.coerceIn(0, 100)
+                progressBar.progress = safePct
+                progressPercentText.text = "%$safePct"
+                lastProgressPercent = safePct
+            }
             statusText.text = text
+            if (::diagnosticsSummaryText.isInitialized) {
+                diagnosticsSummaryText.text = if (detail.isBlank()) text else "$text\n\n$detail"
+            }
             if (detail.isNotBlank()) {
                 liveDetailText.text = detail
             }
@@ -1405,6 +1750,25 @@ class MainActivity : AppCompatActivity() {
         }
 
         val mode = if (modeGroup.checkedRadioButtonId == 2) "offline" else "online"
+        val prefs = getSharedPreferences("red_game_prefs", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putInt("source_lang_index", sourceLangSpinner.selectedItemPosition)
+            .putInt("target_lang_index", targetLangSpinner.selectedItemPosition)
+            .putInt("online_provider_index", onlineProviderSpinner.selectedItemPosition)
+            .apply()
+        val sourceCode = languageOptions.getOrNull(sourceLangSpinner.selectedItemPosition)?.second ?: "en"
+        val targetCode = languageOptions.getOrNull(targetLangSpinner.selectedItemPosition)?.second ?: "tr"
+        val providerCode = if (onlineProviderSpinner.selectedItemPosition == 1) "mymemory" else "google"
+        val providerName = if (providerCode == "mymemory") "MyMemory" else "Google Translate"
+        val modelNameForRun = selectedOfflineModelName ?: ""
+        if (mode == "offline" && (sourceCode != "en" || targetCode != "tr")) {
+            showErrorSolver(
+                "MODEL_LANGUAGE",
+                "Bu model dil çiftini desteklemiyor",
+                "Şu an doğrulanmış yerel model İngilizce → Türkçe içindir. $sourceCode → $targetCode için çevrimiçi motoru seçin veya uygun dil çiftine ait bir model yükleyin."
+            )
+            return
+        }
         val rawOutput = File(workspaceRoot, "translated_unsigned.apk")
         val safeGameName = gameNameText.text.toString()
             .replace(Regex("[^a-zA-Z0-9_-]"), "_")
@@ -1415,12 +1779,14 @@ class MainActivity : AppCompatActivity() {
         val modelsDir = File(filesDir, "ai_models").absolutePath
 
         isTranslating = true
+        lastProgressPercent = 0
+        progressBar.isIndeterminate = false
         rootContainer.keepScreenOn = true
         btnStart.isEnabled = false
         errorSolverCard.visibility = View.GONE
         btnInstallApk.visibility = View.GONE
-        updateProgress(1, "Çeviri motoru hazırlanıyor...", "Ne Yapılıyor: ${mode.uppercase()} motoru başlatılıyor ve disk alanı hazırlanıyor.")
-        appendLog("[İŞLEM] Çeviri başladı (Mod: ${mode.uppercase()}, APK: $apkMb MB)...")
+        updateProgress(1, "Çeviri motoru hazırlanıyor...", "Ne Yapılıyor: $sourceCode → $targetCode çeviri hattı hazırlanıyor; ${mode.uppercase()} motoru ve çalışma alanı kontrol ediliyor.")
+        appendLog("[İŞLEM] Çeviri başladı ($sourceCode → $targetCode, Mod: ${mode.uppercase()}, Motor: $providerName, APK: $apkMb MB)...")
 
         thread {
             try {
@@ -1444,7 +1810,11 @@ class MainActivity : AppCompatActivity() {
                     mode,
                     workDir,
                     modelsDir,
-                    progressCallback
+                    progressCallback,
+                    modelNameForRun,
+                    sourceCode,
+                    targetCode,
+                    providerCode
                 ).toString()
 
                 updateProgress(88, "APK dijital olarak imzalanıyor...", "Ne Yapılıyor: 64-bit güvenlik sertifikası APK paketine yazılıyor.")
@@ -1452,6 +1822,9 @@ class MainActivity : AppCompatActivity() {
 
                 val storedMarker = File(rawOutput.absolutePath + ".stored.txt")
                 signWorkDir(File(workDir), storedMarker, finalSignedApk)
+                updateProgress(96, "APK doğrulanıyor...", "Ne Yapılıyor: Android paket yapısı ve V2/V3 dijital imzası kontrol ediliyor.")
+                verifyBuiltApk(finalSignedApk)
+                appendLog("[APK] Paket yapısı ve dijital imza doğrulandı.")
                 File(workDir).deleteRecursively()
                 storedMarker.delete()
                 lastBuiltApkFile = finalSignedApk
@@ -1468,9 +1841,12 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 val rawErr = e.message ?: "Bilinmeyen hata oluştu."
                 val code = when {
-                    rawErr.contains("Model Seçilmedi") || rawErr.contains("Eksik Çevrimdışı") -> "NO_MODEL"
+                    rawErr.contains("Model Seçilmedi") -> "NO_MODEL"
+                    rawErr.contains("Çevrimdışı Model") || rawErr.contains("ONNX") || rawErr.contains("tokenizer", true) -> "MODEL_ERR"
+                    rawErr.contains("Bozuk Arşiv") || rawErr.contains("BadZipFile") -> "ARCHIVE_ERR"
+                    rawErr.contains("Uyumsuz Oyun Motoru") || rawErr.contains("Desteklenmeyen APK yapısı") -> "ENGINE_ERR"
                     rawErr.contains("RAM") || rawErr.contains("No space") || rawErr.contains("ENOSPC") -> "LOW_SPACE"
-                    rawErr.contains("Bağlantı") || rawErr.contains("Timeout") -> "NET_ERR"
+                    rawErr.contains("Bağlantı") || rawErr.contains("Timeout") || rawErr.contains("Sunucusuna Erişilemiyor") -> "NET_ERR"
                     rawErr.contains("İmzalama") -> "SIGN_ERR"
                     else -> "GENERIC"
                 }
@@ -1638,6 +2014,25 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (e: Exception) {
             throw RuntimeException("[HATA TÜRÜ: APK İmzalama Hatası]\n• SEBEP: ${e.message}", e)
+        }
+    }
+
+    private fun verifyBuiltApk(apk: File) {
+        if (!apk.isFile || apk.length() < 1024L) {
+            throw IllegalStateException("Derlenen APK eksik veya beklenenden küçük.")
+        }
+        if (apk.length() >= 0xFFFFFFFFL) {
+            throw IllegalStateException("APK ZIP32 boyut sınırını aşıyor; paket oluşturulamadı.")
+        }
+        java.util.zip.ZipFile(apk).use { zip ->
+            if (zip.getEntry("AndroidManifest.xml") == null) {
+                throw IllegalStateException("Derlenen APK içinde AndroidManifest.xml bulunamadı.")
+            }
+        }
+        val verification = ApkVerifier.Builder(apk).build().verify()
+        if (!verification.isVerified) {
+            val reasons = verification.errors.joinToString(" | ") { it.toString() }
+            throw IllegalStateException("APK imza doğrulaması başarısız: $reasons")
         }
     }
 
