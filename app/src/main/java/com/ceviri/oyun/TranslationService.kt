@@ -165,7 +165,12 @@ class TranslationService : Service() {
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentTitle(if (state.running) "Oyun çevirisi  %${state.percent}" else state.title)
             .setContentText(if (state.running) state.title else "Ayrıntılar için uygulamayı aç")
-        if (state.running) builder.setProgress(100,state.percent,false)
+        if (state.running) {
+            builder.setProgress(100,state.percent,false)
+            if (Build.VERSION.SDK_INT >= 31) {
+                builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            }
+        }
         return builder.build()
     }
 

@@ -35,7 +35,8 @@ class TranslationServiceTest {
             zip.write(manifest)
             zip.closeEntry()
             zip.putNextEntry(ZipEntry("assets/www/index.html"))
-            zip.write("<html><body><p>Hello, how are you?</p><p>You wake up.</p><p>How are you feeling after waking up?</p></body></html>".toByteArray())
+            val samples = (1..15).joinToString("") { "<p>I waited for the train for $it minutes.</p>" }
+            zip.write("<html><body><p>Hello, how are you?</p><p>You wake up.</p><p>How are you feeling after waking up?</p>$samples</body></html>".toByteArray())
             zip.closeEntry()
         }
         val request = Intent(ctx,TranslationService::class.java).apply {
@@ -56,7 +57,8 @@ class TranslationServiceTest {
             screen.onActivity { it.startForegroundService(request) }
             val deadline = System.currentTimeMillis() + 15000
             while (nm.activeNotifications.none { it.id == 143 } && System.currentTimeMillis() < deadline) Thread.sleep(25)
-            val note = nm.activeNotifications.first { it.id == 143 }.notification
+            val note = nm.activeNotifications.firstOrNull { it.id == 143 }?.notification
+                ?: error("No progress notification. " + nm.activeNotifications.map { it.id } + TranslationLog.read(ctx).takeLast(1800))
             assertEquals(100,note.extras.getInt(Notification.EXTRA_PROGRESS_MAX))
         } finally {
             screen.close()
