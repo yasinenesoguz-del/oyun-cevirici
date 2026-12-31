@@ -373,7 +373,7 @@ def _build_xp3(entries, compress_index=True, split_index=False):
 def _looks_like_kag_script(text):
     """Reject arbitrary or encrypted-looking text blobs without KAG structure."""
     return re.search(
-        r"(?m)^\\s*(?:\\*[A-Za-z0-9_.-]+(?:\\s|$)|@[A-Za-z][A-Za-z0-9_.-]*(?:\\s|$)|\\[[A-Za-z][^\\]\\r\\n]*\\])",
+        r"(?m)^\s*(?:\*[A-Za-z0-9_.-]+(?:\s|$)|@[A-Za-z][A-Za-z0-9_.-]*(?:\s|$)|\[[A-Za-z][^\]\r\n]*\])",
         text,
     ) is not None
 
