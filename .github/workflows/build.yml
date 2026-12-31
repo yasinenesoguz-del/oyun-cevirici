@@ -11,12 +11,22 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      release: ${{ steps.variant.outputs.release }}
+      checksum: ${{ steps.verify.outputs.checksum }}
+      version: ${{ steps.variant.outputs.version }}
     steps:
       - name: Kodları Çek
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: JDK 17 Kur
         uses: actions/setup-java@v4
@@ -42,11 +52,97 @@ jobs:
           pip install pillow
           python scale_icon.py
 
-      - name: Debug APK Oluştur
-        run: ./gradlew assembleDebug --no-daemon
+      - name: Sürüm ve imza türü
+        id: variant
+        env:
+          KEY_READY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && secrets.RGT_KEYSTORE_B64 != '' }}
+          PASS_READY: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && secrets.RGT_STORE_PASSWORD != '' }}
+        run: |
+          set -eu
+          test "$KEY_READY" = "$PASS_READY" || { echo "::error::İmza ayarları eksik"; exit 1; }
+          echo "version=$((1000 + GITHUB_RUN_NUMBER))" >> "$GITHUB_OUTPUT"
+          echo "release=$KEY_READY" >> "$GITHUB_OUTPUT"
 
-      - name: APK Dosyasını Yayınla
-        uses: actions/upload-artifact@v4
+      - name: APK derle
+        env:
+          VERSION: ${{ steps.variant.outputs.version }}
+          RELEASE: ${{ steps.variant.outputs.release }}
+        run: |
+          if [ "$RELEASE" = true ]; then
+            ./gradlew -PciRevision="$VERSION" -PuniversalApk assembleRelease --no-daemon
+          else
+            ./gradlew -PciRevision="$VERSION" -PuniversalApk -PinstallPreview assembleDebug --no-daemon
+            cp app/build/outputs/apk/debug/app-debug.apk Red-Game-Translate.apk
+            echo "Önizleme ayrı kurulur. Kalıcı imza için RGT_KEYSTORE_B64 ve RGT_STORE_PASSWORD gerekir." >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "TOOLS=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)" >> "$GITHUB_ENV"
+
+      - name: Ana dalın yayın APK'sını imzala
+        if: steps.variant.outputs.release == 'true'
+        env:
+          STORE: ${{ secrets.RGT_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.RGT_STORE_PASSWORD }}
+        run: |
+          set -eu
+          umask 077
+          keyfile=$(mktemp)
+          trap 'rm -f "$keyfile"' EXIT
+          printf %s "$STORE" | base64 --decode > "$keyfile"
+          "$TOOLS/apksigner" sign --ks "$keyfile" --ks-pass env:STORE_PASSWORD --key-pass env:STORE_PASSWORD --out Red-Game-Translate.apk app/build/outputs/apk/release/app-release-unsigned.apk
+
+      - name: APK bütünlüğü, imza ve sürüm
+        id: verify
+        env:
+          VERSION: ${{ steps.variant.outputs.version }}
+          RELEASE: ${{ steps.variant.outputs.release }}
+        run: |
+          set -euo pipefail
+          apk=Red-Game-Translate.apk
+          unzip -tq "$apk"
+          "$TOOLS/apksigner" verify --verbose --print-certs "$apk"
+          "$TOOLS/zipalign" -c 4 "$apk"
+          pkg=com.ceviri.oyun
+          if [ "$RELEASE" != true ]; then pkg="$pkg.preview"; fi
+          "$TOOLS/aapt" dump badging "$apk" > "$RUNNER_TEMP/package.txt"
+          grep -F "package: name='$pkg' versionCode='$VERSION'" "$RUNNER_TEMP/package.txt"
+          echo "TEST_PACKAGE=$pkg" >> "$GITHUB_ENV"
+          echo "checksum=$(sha256sum "$apk" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          sha256sum "$apk" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Emülatör erişimi
+        run: sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+
+      - name: Dağıtılacak APK'yı kur ve güncelle
+        uses: reactivecircus/android-emulator-runner@v2
         with:
-          name: Red-Game-Translate
-          path: app/build/outputs/apk/debug/*.apk
+          api-level: 31
+          arch: x86_64
+          disable-animations: true
+          script: bash scripts/test-install.sh
+
+      - name: ZIP olmadan APK yükle
+        uses: actions/upload-artifact@v7
+        with:
+          path: Red-Game-Translate.apk
+          archive: false
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && needs.build.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: Red-Game-Translate.apk
+      - name: Doğrulanan APK'yı GitHub Releases'a yükle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+          SHA256: ${{ needs.build.outputs.checksum }}
+        run: |
+          set -eu
+          echo "$SHA256  Red-Game-Translate.apk" | sha256sum -c -
+          gh release create "rgt-1.1.$VERSION" Red-Game-Translate.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "Red Game Translate 1.1.$VERSION" --notes "SHA-256 $SHA256"
