@@ -558,7 +558,7 @@ class OfflineModelManager:
                 decoded = self._decode_ids(generated)
                 results.append(decoded if decoded else line)
         finally:
-            # Sessions are reused across translation chunks; tensors/results are released per line.
+            pass  # Sessions are reused across translation chunks and closed by close().
 
         return results
 
