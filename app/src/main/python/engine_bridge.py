@@ -732,6 +732,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                     f"Yerel AI Çeviriyor: {completed} / {total_new}",
                     f"Ne Yapılıyor: Cihaz işlemcisinde nöral çeviri yapılıyor ve SQLite'a kaydediliyor.\nSon Çeviri: \"{sample_tr}\""
                 )
+            manager.close()
         else:
             batches = [masked_items[i:i + 25] for i in range(0, len(masked_items), 25)]
             completed = 0
