@@ -263,13 +263,15 @@ def translation_library_update(db_path, src_hash, translated, approved=True):
         if row is None:
             return False
         source, scope = row
-        status = "approved" if approved else "machine"
+        pair_match = re.search(r":source=([^:]+):target=([^:]+)", scope or "")
+        # Legacy rows have no recoverable language scope; editing them must not
+        # falsely mark them reusable across games.
+        status = "approved" if approved and pair_match else ("machine" if not approved else "legacy")
         now = int(time.time())
         db.conn.execute(
             "UPDATE translations SET dst=?, status=?, origin='user', updated_at=? WHERE src_hash=?",
             (translated, status, now, str(src_hash))
         )
-        pair_match = re.search(r":source=([^:]+):target=([^:]+)", scope or "")
         if approved and pair_match:
             global_scope = f"library:global:source={pair_match.group(1)}:target={pair_match.group(2)}"
             db.conn.execute(
