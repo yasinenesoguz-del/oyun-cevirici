@@ -676,11 +676,13 @@ class MainActivity : AppCompatActivity() {
         errorSolverTitle.text = "⚠ $title"
         errorSolverBody.text = detail
         btnAutoFixRetry.text = when (code) {
-            "NO_MODEL" -> "🌐 ÇEVRİMİÇİ MOTORA GEÇ VE DEVAM ET"
-            "LOW_SPACE" -> "🧹 ARTIKLARI TEMİZLE, HARİCİ DİSKE TAŞI VE DENE"
-            "NET_ERR" -> "🔄 ÖNBELLEKTEN DEVAM ET VE TEKRAR DENE"
+            "NO_MODEL", "MODEL_ERR" -> "🌐 ÇEVRİMİÇİ MOTORA GEÇ VE TEKRAR DENE"
+            "LOW_SPACE" -> "🧹 GEÇİCİ DOSYALARI TEMİZLE VE TEKRAR DENE"
+            "NET_ERR" -> "🔄 KAYDEDİLEN ÇEVİRİLERİ KORU VE TEKRAR DENE"
             "SIGN_ERR" -> "🔏 64-BİT V2 İLE YENİDEN İMZALA"
-            else -> "🔧 OTOMATİK ONAR VE TEKRAR DENE"
+            "ARCHIVE_ERR" -> "📂 APK DOSYASINI YENİDEN SEÇ"
+            "ENGINE_ERR" -> "ℹ DESTEKLENEN MOTOR BİLGİSİNİ GÖR"
+            else -> "🔧 TEMİZ ÇALIŞMA ALANIYLA TEKRAR DENE"
         }
         errorSolverCard.visibility = View.VISIBLE
     }
@@ -714,6 +716,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        if (lastErrorCode == "ARCHIVE_ERR") {
+            selectedApkFile = null
+            btnStart.isEnabled = false
+            showLoading("APK dosyasını yeniden seçin...")
+            pickApkLauncher.launch("application/vnd.android.package-archive")
+            return
+        }
+        if (lastErrorCode == "ENGINE_ERR") {
+            Toast.makeText(this, "Bu APK'nın kaynak yapısı henüz desteklenmiyor. Hata günlüğünü inceleyin.", Toast.LENGTH_LONG).show()
+            return
+        }
+
         File(cacheDir, "work_dir").deleteRecursively()
         File(cacheDir, "translated_unsigned.apk").delete()
         getExternalFilesDir("temp_workspace")?.listFiles()?.forEach {
@@ -721,9 +735,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         when (lastErrorCode) {
-            "NO_MODEL" -> {
+            "NO_MODEL", "MODEL_ERR" -> {
                 radioOnline.isChecked = true
-                appendLog("[ONARIM] Çevrimdışı model eksik olduğu için Çevrimiçi Motora geçildi.")
+                appendLog("[ONARIM] Çevrimdışı model doğrulanamadı; kullanıcı onayıyla Çevrimiçi Motora geçildi.")
             }
             "LOW_SPACE" -> {
                 val freeMb = getFreeSpaceMb(getBestTempDir())
@@ -1640,9 +1654,12 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 val rawErr = e.message ?: "Bilinmeyen hata oluştu."
                 val code = when {
-                    rawErr.contains("Model Seçilmedi") || rawErr.contains("Eksik Çevrimdışı") -> "NO_MODEL"
+                    rawErr.contains("Model Seçilmedi") -> "NO_MODEL"
+                    rawErr.contains("Çevrimdışı Model") || rawErr.contains("ONNX") || rawErr.contains("tokenizer", true) -> "MODEL_ERR"
+                    rawErr.contains("Bozuk Arşiv") || rawErr.contains("BadZipFile") -> "ARCHIVE_ERR"
+                    rawErr.contains("Uyumsuz Oyun Motoru") || rawErr.contains("Desteklenmeyen APK yapısı") -> "ENGINE_ERR"
                     rawErr.contains("RAM") || rawErr.contains("No space") || rawErr.contains("ENOSPC") -> "LOW_SPACE"
-                    rawErr.contains("Bağlantı") || rawErr.contains("Timeout") -> "NET_ERR"
+                    rawErr.contains("Bağlantı") || rawErr.contains("Timeout") || rawErr.contains("Sunucusuna Erişilemiyor") -> "NET_ERR"
                     rawErr.contains("İmzalama") -> "SIGN_ERR"
                     else -> "GENERIC"
                 }
