@@ -129,7 +129,7 @@ class XP3ArchiveTests(unittest.TestCase):
                 self.assertEqual(stream.read(), original)
 
     def test_archive_without_translatable_ks_fails_clearly(self):
-        original = _build_xp3({"image/background.bin": b"\x00\x01\x02"})
+        original = _build_xp3({"scenario/start.ks": b"*start\n@wait time=1\n"})
         with tempfile.TemporaryDirectory() as root:
             source_path = os.path.join(root, "data.xp3")
             with open(source_path, "wb") as stream:
