@@ -7,6 +7,28 @@ import struct
 # 1. KIRIKIRI / KIRIKIRI2 (.xp3 & .ks senaryo dosyaları)
 # ==========================================================
 
+def _safe_output_path(out_root, member_name):
+    """Reject archive paths that escape the extraction root."""
+    if isinstance(member_name, bytes):
+        member_name = member_name.decode("utf-8", errors="ignore")
+    if not isinstance(member_name, str):
+        return None
+    normalized = member_name.replace("\\", "/")
+    if normalized.startswith("/") or (len(normalized) > 1 and normalized[1] == ":"):
+        return None
+    parts = normalized.split("/")
+    if any(part in ("..", ".") for part in parts):
+        return None
+    root = os.path.realpath(out_root)
+    target = os.path.realpath(os.path.join(root, *[p for p in parts if p]))
+    try:
+        if os.path.commonpath((root, target)) != root:
+            return None
+    except ValueError:
+        return None
+    return target
+
+
 def detect_and_process_classic_engines(work_dir, translator_fn):
     """
     work_dir içindeki Kirikiri (.xp3) veya RPG Maker XP/VX/Ace (.rgss* / .rvdata* / .rxdata)
@@ -129,12 +151,13 @@ def _process_xp3_archive(xp3_path, translator_fn):
 # ==========================================================
 
 def _extract_rgss_archive(arc_path):
-    """Şifreli RGSSAD / RGSS2A / RGSS3A arşivini aynı klasöre çıkarır."""
+    """Extract RGSS archives while validating every member path and byte range."""
     try:
         out_root = os.path.dirname(arc_path)
         with open(arc_path, "rb") as f:
+            archive_size = os.path.getsize(arc_path)
             header = f.read(8)
-            if not header.startswith(b"RGSSAD\x00"):
+            if len(header) != 8 or not header.startswith(b"RGSSAD\\x00"):
                 return
             version = header[7]
 
@@ -142,65 +165,98 @@ def _extract_rgss_archive(arc_path):
                 key = 0xDEADCAFE
                 while True:
                     raw_len = f.read(4)
-                    if len(raw_len) < 4:
+                    if len(raw_len) != 4:
                         break
                     name_len = struct.unpack("<I", raw_len)[0] ^ key
                     key = (key * 7 + 3) & 0xFFFFFFFF
-                    if name_len <= 0 or name_len > 512:
+                    if name_len <= 0 or name_len > 4096:
                         break
                     enc_name = bytearray(f.read(name_len))
+                    if len(enc_name) != name_len:
+                        break
                     for i in range(name_len):
                         enc_name[i] ^= (key & 0xFF)
                         key = (key * 7 + 3) & 0xFFFFFFFF
-                    rel_name = enc_name.decode("utf-8", errors="ignore").replace("\\", "/")
+                    rel_name = enc_name.decode("utf-8", errors="ignore")
+                    target_p = _safe_output_path(out_root, rel_name)
+                    if target_p is None:
+                        break
 
-                    data_size = struct.unpack("<I", f.read(4))[0] ^ key
+                    size_raw = f.read(4)
+                    if len(size_raw) != 4:
+                        break
+                    data_size = struct.unpack("<I", size_raw)[0] ^ key
                     key = (key * 7 + 3) & 0xFFFFFFFF
+                    if data_size < 0 or data_size > 512 * 1024 * 1024 or f.tell() + data_size > archive_size:
+                        break
                     enc_data = bytearray(f.read(data_size))
+                    if len(enc_data) != data_size:
+                        break
 
                     temp_key = key
                     for i in range(0, data_size, 4):
-                        chunk = struct.unpack_from("<I", enc_data, i)[0] ^ temp_key
                         rem = min(4, data_size - i)
+                        chunk_bytes = bytes(enc_data[i:i + rem]).ljust(4, b"\\x00")
+                        chunk = struct.unpack("<I", chunk_bytes)[0] ^ temp_key
                         enc_data[i:i + rem] = struct.pack("<I", chunk)[:rem]
                         temp_key = (temp_key * 7 + 3) & 0xFFFFFFFF
 
-                    target_p = os.path.join(out_root, rel_name)
                     os.makedirs(os.path.dirname(target_p), exist_ok=True)
                     with open(target_p, "wb") as out_f:
                         out_f.write(enc_data)
+
             elif version == 3:
-                base_key = struct.unpack("<I", f.read(4))[0]
+                base_raw = f.read(4)
+                if len(base_raw) != 4:
+                    return
+                base_key = struct.unpack("<I", base_raw)[0]
                 key = (base_key * 9 + 3) & 0xFFFFFFFF
                 entries = []
                 while True:
-                    offset = struct.unpack("<I", f.read(4))[0] ^ key
+                    raw = f.read(4)
+                    if len(raw) != 4:
+                        break
+                    offset = struct.unpack("<I", raw)[0] ^ key
                     if offset == 0:
                         break
-                    size = struct.unpack("<I", f.read(4))[0] ^ key
-                    start_key = struct.unpack("<I", f.read(4))[0] ^ key
-                    name_len = struct.unpack("<I", f.read(4))[0] ^ key
+                    raw_fields = f.read(12)
+                    if len(raw_fields) != 12:
+                        break
+                    size, start_key, name_len = struct.unpack("<III", raw_fields)
+                    size ^= key
+                    start_key ^= key
+                    name_len ^= key
+                    if name_len <= 0 or name_len > 4096:
+                        break
                     enc_name = bytearray(f.read(name_len))
+                    if len(enc_name) != name_len:
+                        break
                     for i in range(name_len):
                         enc_name[i] ^= (key >> (8 * (i % 4))) & 0xFF
-                    rel_name = enc_name.decode("utf-8", errors="ignore").replace("\\", "/")
-                    entries.append((rel_name, offset, size, start_key))
+                    target_p = _safe_output_path(out_root, enc_name.decode("utf-8", errors="ignore"))
+                    if target_p is None:
+                        continue
+                    if offset < 0 or size < 0 or size > 512 * 1024 * 1024 or offset + size > archive_size:
+                        continue
+                    entries.append((target_p, offset, size, start_key))
 
-                for rel_name, offset, size, dkey in entries:
+                for target_p, offset, size, dkey in entries:
                     f.seek(offset)
                     enc_data = bytearray(f.read(size))
+                    if len(enc_data) != size:
+                        continue
                     cur_key = dkey
                     for i in range(0, size, 4):
-                        chunk = struct.unpack_from("<I", enc_data, i)[0] ^ cur_key
                         rem = min(4, size - i)
+                        chunk_bytes = bytes(enc_data[i:i + rem]).ljust(4, b"\\x00")
+                        chunk = struct.unpack("<I", chunk_bytes)[0] ^ cur_key
                         enc_data[i:i + rem] = struct.pack("<I", chunk)[:rem]
                         cur_key = (cur_key * 7 + 3) & 0xFFFFFFFF
-                    target_p = os.path.join(out_root, rel_name)
                     os.makedirs(os.path.dirname(target_p), exist_ok=True)
                     with open(target_p, "wb") as out_f:
                         out_f.write(enc_data)
-    except Exception:
-        pass
+    except (OSError, ValueError, struct.error, OverflowError):
+        return
 
 
 def _read_ruby_fixnum(buf, pos):
