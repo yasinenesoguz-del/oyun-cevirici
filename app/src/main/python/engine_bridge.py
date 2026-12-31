@@ -187,7 +187,7 @@ def diagnose_exception(exc):
         return (
             "[HATA TÜRÜ: Uyumsuz Oyun Motoru]\n"
             "• SEBEP: Bu APK içinde desteklenen motor klasörleri bulunamadı.\n"
-            "• ÇÖZÜM: Desteklenenler: Ren'Py, HTML/RPG Maker MV-MZ, TyranoScript, Kirikiri (.xp3), RPG Maker XP/VX/Ace."
+            "• ÇÖZÜM: Şu anki ayrıştırıcılar Ren'Py, HTML, RPG Maker MV/MZ, TyranoScript, JSON tabanlı VN, Kirikiri XP3 ve RPG Maker XP/VX/Ace biçimlerini hedefler. Diğer motorlar için ayrı bir dosya ayrıştırıcısı gerekir."
         )
     if "Google Translate ücretsiz uç noktasına" in raw:
         return (
