@@ -20,6 +20,8 @@ def _is_ruby_player_text(value):
         return False
     if any(token in text for token in ("/", "\\", "::", "://", "=", "@", "$")):
         return False
+    if re.match(r"^(?:def|class|module|require|include|if|unless|while|until|case|when|begin|rescue|ensure|end|return|yield|super|self)\\b", text, re.IGNORECASE):
+        return False
     if text.lower().endswith((".png", ".jpg", ".ogg", ".wav", ".mp3", ".rb", ".rvdata")):
         return False
     words = re.findall(r"[A-Za-z_][A-Za-z0-9_']*", text)
