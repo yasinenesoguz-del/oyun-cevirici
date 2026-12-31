@@ -68,6 +68,48 @@ class XP3ArchiveTests(unittest.TestCase):
             patched = read_xp3_member(patch_path, "scenario/start.ks").decode("utf-8")
             self.assertEqual(patched, "[p]TR:Hello [r]TR:world!\r\n*start\r\n@wait time=1\r\n")
 
+    def test_raw_index_archive_is_supported(self):
+        original = _build_xp3(
+            {"scenario/start.ks": b"Raw index dialogue."},
+            compress_index=False,
+        )
+        with tempfile.TemporaryDirectory() as root:
+            source_path = os.path.join(root, "data.xp3")
+            with open(source_path, "wb") as stream:
+                stream.write(original)
+            process_kirikiri_archives(
+                [source_path], lambda values: ["TR:" + value for value in values]
+            )
+            patched = read_xp3_member(
+                os.path.join(root, "patch.xp3"), "scenario/start.ks"
+            ).decode("utf-8")
+            self.assertEqual(patched, "TR:Raw index dialogue.")
+
+    def test_continued_index_chain_reads_all_script_entries(self):
+        original = _build_xp3(
+            {
+                "scenario/one.ks": b"First scene.",
+                "scenario/two.ks": b"Second scene.",
+            },
+            split_index=True,
+        )
+        with tempfile.TemporaryDirectory() as root:
+            source_path = os.path.join(root, "data.xp3")
+            with open(source_path, "wb") as stream:
+                stream.write(original)
+            process_kirikiri_archives(
+                [source_path], lambda values: ["TR:" + value for value in values]
+            )
+            patch_path = os.path.join(root, "patch.xp3")
+            self.assertEqual(
+                read_xp3_member(patch_path, "scenario/one.ks").decode("utf-8"),
+                "TR:First scene.",
+            )
+            self.assertEqual(
+                read_xp3_member(patch_path, "scenario/two.ks").decode("utf-8"),
+                "TR:Second scene.",
+            )
+
     def test_existing_patch_is_never_overwritten(self):
         original = _build_xp3({"scenario/start.ks": b"Hello world."})
         with tempfile.TemporaryDirectory() as root:
