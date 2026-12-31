@@ -1748,7 +1748,9 @@ class MainActivity : AppCompatActivity() {
             .apply()
         val sourceCode = languageOptions.getOrNull(sourceLangSpinner.selectedItemPosition)?.second ?: "en"
         val targetCode = languageOptions.getOrNull(targetLangSpinner.selectedItemPosition)?.second ?: "tr"
-        val providerName = if (onlineProviderSpinner.selectedItemPosition == 1) "MyMemory" else "Google Translate"
+        val providerCode = if (onlineProviderSpinner.selectedItemPosition == 1) "mymemory" else "google"
+        val providerName = if (providerCode == "mymemory") "MyMemory" else "Google Translate"
+        val modelNameForRun = selectedOfflineModelName ?: ""
         if (mode == "offline" && (sourceCode != "en" || targetCode != "tr")) {
             showErrorSolver(
                 "MODEL_LANGUAGE",
@@ -1799,10 +1801,10 @@ class MainActivity : AppCompatActivity() {
                     workDir,
                     modelsDir,
                     progressCallback,
-                    selectedOfflineModelName ?: "",
+                    modelNameForRun,
                     sourceCode,
                     targetCode,
-                    if (onlineProviderSpinner.selectedItemPosition == 1) "mymemory" else "google"
+                    providerCode
                 ).toString()
 
                 updateProgress(88, "APK dijital olarak imzalanıyor...", "Ne Yapılıyor: 64-bit güvenlik sertifikası APK paketine yazılıyor.")
