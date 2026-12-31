@@ -132,13 +132,26 @@ class TranslationMemoryDB:
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def get_many(self, texts, scope=""):
+        """Fetch cache hits in bounded SQL batches instead of one query per sentence."""
         found = {}
-        for t in texts:
-            h = self._hash(t, scope)
-            cur = self.conn.execute("SELECT dst FROM translations WHERE src_hash = ?", (h,))
-            row = cur.fetchone()
-            if row:
-                found[t] = row[0]
+        hash_to_text = {}
+        for text in texts:
+            digest = self._hash(text, scope)
+            hash_to_text[digest] = text
+
+        hashes = list(hash_to_text)
+        # Stay below SQLite's conservative 999-variable limit on older Android builds.
+        for offset in range(0, len(hashes), 400):
+            batch = hashes[offset:offset + 400]
+            placeholders = ",".join("?" for _ in batch)
+            rows = self.conn.execute(
+                f"SELECT src_hash, dst FROM translations WHERE src_hash IN ({placeholders})",
+                batch,
+            ).fetchall()
+            for digest, translated in rows:
+                source = hash_to_text.get(digest)
+                if source is not None:
+                    found[source] = translated
         return found
 
     def save_many(self, pairs, scope=""):
@@ -287,6 +300,7 @@ class OfflineModelManager:
         self._ort_env = None
         self._encoder_session = None
         self._decoder_session = None
+        self._session_options = []
 
     def import_model_zip(self, zip_path):
         """Safely extract and structurally validate a model package before activating it."""
@@ -507,11 +521,42 @@ class OfflineModelManager:
         if self._ort_env is None:
             self._ort_env = OrtEnvironment.getEnvironment()
         env = self._ort_env
-        if self._encoder_session is None:
-            self._encoder_session = env.createSession(self.encoder_path)
-        if self._decoder_session is None:
+        if self._encoder_session is None or self._decoder_session is None:
+            OrtSessionOptions = jclass("ai.onnxruntime.OrtSession$SessionOptions")
+            options_class = jclass("ai.onnxruntime.OrtSession$SessionOptions$OptLevel")
+
+            def create_optimized_session(model_path):
+                options = OrtSessionOptions()
+                try:
+                    # Full graph optimization is safe for the model's existing operators.
+                    try:
+                        options.setOptimizationLevel(options_class.ALL_OPT)
+                    except Exception:
+                        pass
+                    try:
+                        options.setMemoryPatternOptimization(True)
+                    except Exception:
+                        pass
+                    try:
+                        options.setInterOpNumThreads(1)
+                    except Exception:
+                        pass
+                    session = env.createSession(model_path, options)
+                    # Keep options alive for the entire lifetime of their sessions.
+                    self._session_options.append(options)
+                    return session
+                except Exception:
+                    try:
+                        options.close()
+                    except Exception:
+                        pass
+                    raise
+
             try:
-                self._decoder_session = env.createSession(self.decoder_path)
+                if self._encoder_session is None:
+                    self._encoder_session = create_optimized_session(self.encoder_path)
+                if self._decoder_session is None:
+                    self._decoder_session = create_optimized_session(self.decoder_path)
             except Exception:
                 self.close()
                 raise
@@ -580,6 +625,12 @@ class OfflineModelManager:
                 except Exception:
                     pass
                 setattr(self, session_name, None)
+        for options in self._session_options:
+            try:
+                options.close()
+            except Exception:
+                pass
+        self._session_options = []
         self._ort_env = None
 
     def __del__(self):
