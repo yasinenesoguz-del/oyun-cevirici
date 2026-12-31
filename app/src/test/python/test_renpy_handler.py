@@ -38,6 +38,19 @@ class RenPyFilterTests(unittest.TestCase):
             "game/chapter1.rpy",
         )
 
+    def test_rpyc_stats_accept_partial_dictionary(self):
+        stats = {}
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".rpyc") as handle:
+            handle.write(b"not a valid RPYC")
+            path = handle.name
+        try:
+            self.assertEqual(renpy_handler._extract_strings_from_rpyc(path, stats), [])
+            self.assertEqual(stats["rpyc_opcodes"], 0)
+            self.assertEqual(stats["rpyc_text_candidates"], 0)
+            self.assertEqual(stats["rpyc_accepted"], 0)
+        finally:
+            os.unlink(path)
+
     def test_rpyc_uses_pickle_opcode_boundaries(self):
         payload = pickle.dumps(
             ["I cannot believe this happened.", "player_health", "Please wait."],
