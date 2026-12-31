@@ -61,7 +61,8 @@ class XP3ArchiveTests(unittest.TestCase):
             )
 
             self.assertEqual(result, "Kirikiri2 (.xp3)")
-            self.assertEqual(open(source_path, "rb").read(), original)
+            with open(source_path, "rb") as stream:
+                self.assertEqual(stream.read(), original)
             patch_path = os.path.join(root, "patch.xp3")
             self.assertTrue(os.path.isfile(patch_path))
             patched = read_xp3_member(patch_path, "scenario/start.ks").decode("utf-8")
@@ -80,8 +81,10 @@ class XP3ArchiveTests(unittest.TestCase):
 
             with self.assertRaises(XP3FormatError):
                 process_kirikiri_archives([source_path], lambda values: ["TR:" + v for v in values])
-            self.assertEqual(open(patch_path, "rb").read(), sentinel)
-            self.assertEqual(open(source_path, "rb").read(), original)
+            with open(patch_path, "rb") as stream:
+                self.assertEqual(stream.read(), sentinel)
+            with open(source_path, "rb") as stream:
+                self.assertEqual(stream.read(), original)
 
     def test_archive_without_translatable_ks_fails_clearly(self):
         original = _build_xp3({"image/background.bin": b"\x00\x01\x02"})
