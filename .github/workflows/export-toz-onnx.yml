@@ -2,6 +2,11 @@ name: Töz-Çevir-1 Android ONNX Paketi
 
 on:
   workflow_dispatch:
+  push:
+    branches: ["feat/toz-cevir-android-engine"]
+    paths:
+      - "tools/export_toz_onnx.py"
+      - ".github/workflows/export-toz-onnx.yml"
 
 permissions:
   contents: write
