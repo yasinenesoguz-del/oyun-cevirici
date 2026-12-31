@@ -1,0 +1,456 @@
+--- /mnt/user-data/uploads/MainActivity.kt	2026-12-31 00:40:13.762850000 +0000
++++ MainActivity.kt	2026-12-31 00:45:14.013208065 +0000
+@@ -677,14 +677,16 @@
+         appendLog("[ONARIM] Otomatik hata çözücü başlatıldı (Kod: $lastErrorCode)...")
+ 
+         if (lastErrorCode == "SIGN_ERR") {
+-            val rawOut = File(getBestTempDir(), "translated_unsigned.apk")
+-            if (rawOut.exists()) {
++            val retryWorkDir = File(getBestTempDir(), "work_dir")
++            val retryMarker = File(getBestTempDir(), "translated_unsigned.apk.stored.txt")
++            if (retryWorkDir.isDirectory) {
+                 val safeName = gameNameText.text.toString().replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24).ifBlank { "Oyun" }
+                 val finalApk = File(getExternalFilesDir(null), "${safeName}_TR_${System.currentTimeMillis()}.apk")
+                 thread {
+                     try {
+-                        signApkFile(rawOut, finalApk)
+-                        rawOut.delete()
++                        signWorkDir(retryWorkDir, retryMarker, finalApk)
++                        retryWorkDir.deleteRecursively()
++                        retryMarker.delete()
+                         lastBuiltApkFile = finalApk
+                         runOnUiThread {
+                             updateProgress(100, "64-bit V2 imzalama tamamlandı!", "Ne Yapılıyor: ${finalApk.name} kuruluma hazır.")
+@@ -1448,8 +1450,10 @@
+                 updateProgress(88, "APK dijital olarak imzalanıyor...", "Ne Yapılıyor: 64-bit güvenlik sertifikası APK paketine yazılıyor.")
+                 appendLog("[İMZA] $summary — APK imzalanıyor...")
+ 
+-                signApkFile(rawOutput, finalSignedApk)
+-                rawOutput.delete()
++                val storedMarker = File(rawOutput.absolutePath + ".stored.txt")
++                signWorkDir(File(workDir), storedMarker, finalSignedApk)
++                File(workDir).deleteRecursively()
++                storedMarker.delete()
+                 lastBuiltApkFile = finalSignedApk
+ 
+                 runOnUiThread {
+@@ -1627,9 +1631,19 @@
+         }
+     }
+ 
++    private fun signWorkDir(workDir: File, storedMarker: File, outputApk: File) {
++        try {
++            signDirWithAppKey(workDir, storedMarker, outputApk) { pct, detail ->
++                updateProgress(pct, "APK imzalanıyor...", "Ne Yapılıyor: $detail")
++            }
++        } catch (e: Exception) {
++            throw RuntimeException("[HATA TÜRÜ: APK İmzalama Hatası]\n• SEBEP: ${e.message}", e)
++        }
++    }
++
+     // Anahtar bir kez üretilip saklanır; böylece yeni çeviri eskisinin üzerine güncelleme olarak kurulabilir.
+     @Synchronized
+-    private fun signWithAppKey(inputApk: File, outputApk: File, onProgress: (Int, String) -> Unit) {
++    private fun loadSigningKey(): Pair<java.security.PrivateKey, java.security.cert.X509Certificate> {
+         val storeFile = File(filesDir, "signing.p12")
+         val password = "ceviri".toCharArray()
+         val store = java.security.KeyStore.getInstance("PKCS12")
+@@ -1642,11 +1656,24 @@
+             store.setKeyEntry("ceviri", pair.private, password, arrayOf(cert))
+             storeFile.outputStream().use { store.store(it, password) }
+         }
+-        LargeApkSigner.sign(
+-            inputApk, outputApk,
++        return Pair(
+             store.getKey("ceviri", password) as java.security.PrivateKey,
+             store.getCertificate("ceviri") as java.security.cert.X509Certificate
+-        ) { pct, msg -> onProgress(pct, msg) }
++        )
++    }
++
++    // Hazır bir APK dosyasını (onarım akışı) hizalayıp imzalar.
++    private fun signWithAppKey(inputApk: File, outputApk: File, onProgress: (Int, String) -> Unit) {
++        val (key, cert) = loadSigningKey()
++        LargeApkSigner.sign(inputApk, outputApk, key, cert) { pct, msg -> onProgress(pct, msg) }
++    }
++
++    // Açılmış çalışma klasöründen doğrudan hizalı ZIP32 + V2/V3 imzalı APK yazar.
++    private fun signDirWithAppKey(workDir: File, storedMarker: File, outputApk: File, onProgress: (Int, String) -> Unit) {
++        val stored: Set<String> = if (storedMarker.exists())
++            storedMarker.readLines().filter { it.isNotEmpty() }.toHashSet() else HashSet()
++        val (key, cert) = loadSigningKey()
++        LargeApkSigner.signDir(workDir, stored, outputApk, key, cert) { pct, msg -> onProgress(pct, msg) }
+     }
+ 
+     private fun updateStorageStatusUI() {
+--- /mnt/user-data/uploads/engine_bridge.py	2026-12-31 00:40:13.727280000 +0000
++++ engine_bridge.py	2026-12-31 00:45:14.012294870 +0000
+@@ -678,13 +678,13 @@
+             f"{engine} yeniden paketleniyor...",
+             "Ne Yapılıyor: Türkçeleştirilen senaryo dosyaları yeni APK arşivi içine sıkıştırılıyor."
+         )
++        # work_dir BİLEREK silinmiyor: son APK'yı Java (LargeApkSigner.signDir) bu klasörden yazar.
+         repack_and_sign_apk(work_dir, output_apk_path, apk_path)
+-        shutil.rmtree(work_dir, ignore_errors=True)
+         _emit_progress(
+             log_cb,
+             87,
+-            "Paketleme bitti, imzaya geçiliyor...",
+-            "Ne Yapılıyor: Geçici çalışma dosyaları temizlendi; Android güvenlik sertifikası hazırlanıyor."
++            "Paketleme hazır, imzaya geçiliyor...",
++            "Ne Yapılıyor: Dosya listesi hazırlandı; APK 4 bayt hizalanıp V2/V3 imzalanacak."
+         )
+         return f"{engine} oyunu başarıyla Türkçeleştirildi."
+     except Exception as e:
+--- /mnt/user-data/uploads/LargeApkSigner.java	2026-12-31 00:40:13.913190000 +0000
++++ LargeApkSigner.java	2026-12-31 00:44:56.977208230 +0000
+@@ -9,11 +9,31 @@
+ import java.util.*;
+ import java.util.zip.*;
+ 
+-/** 4 GB altındaki APK'lar için akışlı zipalign + APK Signature Scheme v2/v3. */
++/**
++ * 4 GB altındaki APK'lar için akışlı zipalign + APK Signature Scheme v2/v3.
++ * Çıktı her zaman düz ZIP32'dir (ZIP64 Android tarafından reddedilir).
++ */
+ public final class LargeApkSigner {
+ 
+     public interface Progress { void on(int percent, String message); }
+ 
++    private interface Opener { InputStream open() throws IOException; }
++
++    private static final class Src {
++        final String name;
++        final boolean stored;
++        final Opener opener;
++        Src(String name, boolean stored, Opener opener) {
++            this.name = name; this.stored = stored; this.opener = opener;
++        }
++    }
++
++    /** Orijinal oyunlarda sıkıştırılmadan kalması gereken uzantılar. */
++    private static final String[] UNCOMPRESSED_EXTS = {
++        ".arsc", ".so", ".ogg", ".mp3", ".wav", ".m4a", ".mp4", ".webm", ".png", ".jpg", ".jpeg",
++        ".webp", ".rpa", ".xp3", ".rgssad", ".rgss2a", ".rgss3a", ".pak", ".obb"
++    };
++
+     private static final int CHUNK = 1 << 20;
+     private static final long ZIP32_MAX = 0xFFFFFFFEL;
+     private static final int RSA_SHA256 = 0x0103;
+@@ -22,14 +42,62 @@
+     private static final int STRIPPING_ATTR = 0xbeeff00d;
+     private static final int V3_MIN_SDK = 28;
+ 
++    /** Hazır bir APK/ZIP dosyasını hizalayıp imzalar (onarım akışı için). */
+     public static void sign(File in, File out, PrivateKey key, X509Certificate cert, Progress p)
+             throws IOException, GeneralSecurityException {
+         if (in.getCanonicalFile().equals(out.getCanonicalFile()))
+             throw new IOException("Girdi ve çıktı aynı dosya olamaz");
++        try (ZipFile zip = new ZipFile(in)) {
++            List<Src> list = new ArrayList<>();
++            Enumeration<? extends ZipEntry> en = zip.entries();
++            while (en.hasMoreElements()) {
++                final ZipEntry e = en.nextElement();
++                if (e.isDirectory()) continue;
++                list.add(new Src(e.getName(), e.getMethod() == ZipEntry.STORED,
++                        () -> zip.getInputStream(e)));
++            }
++            build(list, out, key, cert, p);
++        }
++    }
++
++    /**
++     * Açılmış APK klasöründen DOĞRUDAN hizalı ZIP32 + V2/V3 imzalı APK üretir.
++     * Python'un (2 GB üstünde ZIP64 yazan) ara zip'i gerekmez.
++     *
++     * @param storedNames orijinal APK'da sıkıştırılmadan saklanan dosya yolları
++     */
++    public static void signDir(File workDir, Set<String> storedNames, File out,
++            PrivateKey key, X509Certificate cert, Progress p)
++            throws IOException, GeneralSecurityException {
++        if (!workDir.isDirectory()) throw new IOException("Çalışma klasörü bulunamadı: " + workDir);
++        List<Src> list = new ArrayList<>();
++        collect(workDir, "", storedNames, list);
++        if (list.isEmpty()) throw new IOException("Çalışma klasörü boş: " + workDir);
++        build(list, out, key, cert, p);
++    }
++
++    private static void collect(File dir, String prefix, Set<String> storedNames, List<Src> out)
++            throws IOException {
++        File[] kids = dir.listFiles();
++        if (kids == null) throw new IOException("Klasör okunamadı: " + dir);
++        Arrays.sort(kids, (a, b) -> a.getName().compareTo(b.getName()));
++        for (final File f : kids) {
++            String name = prefix + f.getName();
++            if (f.isDirectory()) {
++                collect(f, name + "/", storedNames, out);
++            } else if (f.isFile()) {
++                boolean stored = storedNames.contains(name) || hasUncompressedExt(name);
++                out.add(new Src(name, stored, () -> new FileInputStream(f)));
++            }
++        }
++    }
++
++    private static void build(List<Src> entries, File out, PrivateKey key, X509Certificate cert,
++            Progress p) throws IOException, GeneralSecurityException {
+         boolean ok = false;
+         try (RandomAccessFile raf = new RandomAccessFile(out, "rw")) {
+             raf.setLength(0);
+-            long[] cd = writeAlignedZip(in, raf, p);   // {offset, size, count}
++            long[] cd = writeAlignedZip(entries, raf, p);   // {offset, size, count}
+             insertSignature(raf, cd[0], cd[1], (int) cd[2], key, cert, p);
+             raf.getFD().sync();
+             ok = true;
+@@ -38,87 +106,92 @@
+         }
+     }
+ 
+-    private static long[] writeAlignedZip(File in, RandomAccessFile out, Progress p) throws IOException {
++    private static boolean hasUncompressedExt(String name) {
++        String low = name.toLowerCase(Locale.ROOT);
++        for (String ext : UNCOMPRESSED_EXTS) if (low.endsWith(ext)) return true;
++        return false;
++    }
++
++    private static long[] writeAlignedZip(List<Src> entries, RandomAccessFile out, Progress p)
++            throws IOException {
+         ByteArrayOutputStream central = new ByteArrayOutputStream();
+         Set<String> seen = new HashSet<>();
+         byte[] buf = new byte[CHUNK];
+         byte[] zbuf = new byte[CHUNK];
+         long offset = 0;
+         int count = 0;
+-        try (ZipFile zip = new ZipFile(in)) {
+-            int total = Math.max(1, zip.size()), index = 0, lastPct = -1;
+-            Enumeration<? extends ZipEntry> entries = zip.entries();
+-            while (entries.hasMoreElements()) {
+-                ZipEntry e = entries.nextElement();
+-                index++;
+-                String name = e.getName();
+-                if (e.isDirectory() || isV1Signature(name) || !seen.add(name)) continue;
+-
+-                byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
+-                // Android 11+: resources.arsc sıkıştırılmamış ve 4 bayt hizalı olmak zorunda.
+-                boolean stored = e.getMethod() == ZipEntry.STORED || name.equals("resources.arsc");
+-                int align = !stored ? 1 : name.endsWith(".so") ? 16384 : 4;
+-                int pad = (int) ((align - (offset + 30 + nameBytes.length) % align) % align);
+-                long headerOffset = offset;
+-                long dataStart = offset + 30 + nameBytes.length + pad;
+-
+-                out.seek(dataStart);
+-                CRC32 crc = new CRC32();
+-                long size = 0, compressed = 0;
+-                Deflater def = stored ? null : new Deflater(Deflater.DEFAULT_COMPRESSION, true);
+-                try (InputStream is = zip.getInputStream(e)) {
+-                    int n;
+-                    while ((n = is.read(buf)) != -1) {
+-                        crc.update(buf, 0, n);
+-                        size += n;
+-                        if (stored) {
+-                            out.write(buf, 0, n);
+-                            compressed += n;
+-                        } else {
+-                            def.setInput(buf, 0, n);
+-                            while (!def.needsInput()) {
+-                                int z = def.deflate(zbuf);
+-                                out.write(zbuf, 0, z);
+-                                compressed += z;
+-                            }
+-                        }
+-                    }
+-                    if (!stored) {
+-                        def.finish();
+-                        while (!def.finished()) {
++        int total = Math.max(1, entries.size()), index = 0, lastPct = -1;
++        for (Src s : entries) {
++            index++;
++            String name = s.name;
++            if (isV1Signature(name) || !seen.add(name)) continue;
++
++            byte[] nameBytes = name.getBytes(StandardCharsets.UTF_8);
++            // Android 11+: resources.arsc sıkıştırılmamış ve 4 bayt hizalı olmak zorunda.
++            boolean stored = s.stored || name.equals("resources.arsc");
++            int align = !stored ? 1 : name.endsWith(".so") ? 16384 : 4;
++            int pad = (int) ((align - (offset + 30 + nameBytes.length) % align) % align);
++            long headerOffset = offset;
++            long dataStart = offset + 30 + nameBytes.length + pad;
++
++            out.seek(dataStart);
++            CRC32 crc = new CRC32();
++            long size = 0, compressed = 0;
++            Deflater def = stored ? null : new Deflater(Deflater.DEFAULT_COMPRESSION, true);
++            try (InputStream is = s.opener.open()) {
++                int n;
++                while ((n = is.read(buf)) != -1) {
++                    crc.update(buf, 0, n);
++                    size += n;
++                    if (stored) {
++                        out.write(buf, 0, n);
++                        compressed += n;
++                    } else {
++                        def.setInput(buf, 0, n);
++                        while (!def.needsInput()) {
+                             int z = def.deflate(zbuf);
+                             out.write(zbuf, 0, z);
+                             compressed += z;
+                         }
+                     }
+-                } finally {
+-                    if (def != null) def.end();
++                    if (compressed > ZIP32_MAX || size > ZIP32_MAX || dataStart + compressed > ZIP32_MAX)
++                        throw new IOException("APK 4 GB sınırını aşıyor; Android tek parça APK olarak kuramaz.");
+                 }
+-                offset = dataStart + compressed;
+-                count++;
+-                checkLimits(offset, size, count);
+-
+-                int method = stored ? 0 : 8;
+-                ByteBuffer local = le(30 + nameBytes.length + pad);
+-                local.putInt(0x04034b50).putShort((short) 20).putShort((short) 0x0800)
+-                        .putShort((short) method).putShort((short) 0).putShort((short) 0x21)
+-                        .putInt((int) crc.getValue()).putInt((int) compressed).putInt((int) size)
+-                        .putShort((short) nameBytes.length).putShort((short) pad).put(nameBytes);
+-                out.seek(headerOffset);
+-                out.write(local.array());
+-
+-                ByteBuffer c = le(46 + nameBytes.length);
+-                c.putInt(0x02014b50).putShort((short) 20).putShort((short) 20).putShort((short) 0x0800)
+-                        .putShort((short) method).putShort((short) 0).putShort((short) 0x21)
+-                        .putInt((int) crc.getValue()).putInt((int) compressed).putInt((int) size)
+-                        .putShort((short) nameBytes.length).putShort((short) 0).putShort((short) 0)
+-                        .putShort((short) 0).putShort((short) 0).putInt(0).putInt((int) headerOffset)
+-                        .put(nameBytes);
+-                central.write(c.array());
+-
+-                int pct = 88 + index * 4 / total;
+-                if (p != null && pct != lastPct) p.on(lastPct = pct, "Hizalanıyor: " + offset / CHUNK + " MB");
++                if (!stored) {
++                    def.finish();
++                    while (!def.finished()) {
++                        int z = def.deflate(zbuf);
++                        out.write(zbuf, 0, z);
++                        compressed += z;
++                    }
++                }
++            } finally {
++                if (def != null) def.end();
+             }
++            offset = dataStart + compressed;
++            count++;
++            checkLimits(offset, size, count);
++
++            int method = stored ? 0 : 8;
++            ByteBuffer local = le(30 + nameBytes.length + pad);
++            local.putInt(0x04034b50).putShort((short) 20).putShort((short) 0x0800)
++                    .putShort((short) method).putShort((short) 0).putShort((short) 0x21)
++                    .putInt((int) crc.getValue()).putInt((int) compressed).putInt((int) size)
++                    .putShort((short) nameBytes.length).putShort((short) pad).put(nameBytes);
++            out.seek(headerOffset);
++            out.write(local.array());
++
++            ByteBuffer c = le(46 + nameBytes.length);
++            c.putInt(0x02014b50).putShort((short) 20).putShort((short) 20).putShort((short) 0x0800)
++                    .putShort((short) method).putShort((short) 0).putShort((short) 0x21)
++                    .putInt((int) crc.getValue()).putInt((int) compressed).putInt((int) size)
++                    .putShort((short) nameBytes.length).putShort((short) 0).putShort((short) 0)
++                    .putShort((short) 0).putShort((short) 0).putInt(0).putInt((int) headerOffset)
++                    .put(nameBytes);
++            central.write(c.array());
++
++            int pct = 88 + index * 4 / total;
++            if (p != null && pct != lastPct) p.on(lastPct = pct, "Hizalanıyor: " + offset / CHUNK + " MB");
+         }
+         checkLimits(offset + central.size() + 64 * 1024, 0, count);
+         out.seek(offset);
+--- /mnt/user-data/uploads/apk_signer.py	2026-12-31 00:40:13.906835000 +0000
++++ apk_signer.py	2026-12-31 00:45:14.001033588 +0000
+@@ -1,54 +1,48 @@
+ import os
+ import zipfile
+ 
+-# Android sisteminin sıkıştırılmadan (STORED) okumasını şart koştuğu uzantılar
+-UNCOMPRESSED_EXTS = (
+-    ".arsc", ".so", ".ogg", ".mp3", ".wav", ".m4a",
+-    ".mp4", ".webm", ".png", ".jpg", ".jpeg", ".webp",
+-    ".rpa", ".xp3", ".rgssad", ".rgss2a", ".rgss3a", ".pak", ".obb"
+-)
++SIG_EXTS = (".SF", ".RSA", ".DSA", ".EC")
+ 
+ 
+ def repack_and_sign_apk(work_dir, output_apk_path, original_apk=None):
+     """
+-    2 GB, 5 GB, 10 GB+ boyutundaki dev oyun APK'ları için 64-bit ZIP64
+-    akışlı (streaming) paketleyici. RAM tüketimini düşük tutar ve
+-    medya/kütüphane dosyalarını Android uyumlu hizalı yazar.
++    ARTIK ZIP YAZMAZ.
++
++    Python'un zipfile modülü 2 GB üstünde ZIP64 yapıları yazar; Android bunları
++    reddeder ve imza bloğunu "bulunamadı" sayıp V1'e düşer
++    (INSTALL_PARSE_FAILED_NO_CERTIFICATES). Bu yüzden son APK'yı Java tarafı
++    (LargeApkSigner.signDir) doğrudan work_dir'den, düz ZIP32 olarak yazar.
++
++    Bu fonksiyon sadece hazırlık yapar:
++      1) work_dir/META-INF içindeki eski V1 imza kalıntılarını siler,
++      2) orijinal APK'da sıkıştırılmadan (STORED) duran dosyaların listesini
++         '<output_apk_path>.stored.txt' dosyasına yazar.
++
++    Not: Tek parça APK en fazla ~4 GB olabilir (ZIP32 sınırı).
+     """
+-    os.makedirs(os.path.dirname(output_apk_path), exist_ok=True)
++    out_dir = os.path.dirname(output_apk_path)
++    if out_dir:
++        os.makedirs(out_dir, exist_ok=True)
+     if os.path.exists(output_apk_path):
+         os.remove(output_apk_path)
+ 
+-    # Orijinalde sıkıştırılmamış olan dosyalar öyle kalmalı, yoksa oyun açılışta çökebilir.
+-    stored = set()
++    meta = os.path.join(work_dir, "META-INF")
++    if os.path.isdir(meta):
++        for fname in os.listdir(meta):
++            full = os.path.join(meta, fname)
++            up = fname.upper()
++            if os.path.isfile(full) and (up == "MANIFEST.MF" or up.endswith(SIG_EXTS)):
++                os.remove(full)
++
++    stored = []
+     if original_apk:
+         with zipfile.ZipFile(original_apk) as src:
+-            stored = {i.filename for i in src.infolist() if i.compress_type == zipfile.ZIP_STORED}
+-
+-    with zipfile.ZipFile(
+-        output_apk_path,
+-        mode="w",
+-        compression=zipfile.ZIP_DEFLATED,
+-        allowZip64=True
+-    ) as zf:
+-        for root, dirs, files in os.walk(work_dir):
+-            dirs.sort()
+-            files.sort()
+-            for fname in files:
+-                full_path = os.path.join(root, fname)
+-                rel_path = os.path.relpath(full_path, work_dir).replace("\\", "/")
+-
+-                # Eski imza kalıntılarını temizle (yeni V2 imzası temiz uygulanacak)
+-                upper_rel = rel_path.upper()
+-                if upper_rel.startswith("META-INF/") and upper_rel.endswith(
+-                    (".SF", ".RSA", ".DSA", ".EC", "MANIFEST.MF")
+-                ):
+-                    continue
+-
+-                low_name = fname.lower()
+-                compress_type = (
+-                    zipfile.ZIP_STORED
+-                    if rel_path in stored or low_name.endswith(UNCOMPRESSED_EXTS)
+-                    else zipfile.ZIP_DEFLATED
+-                )
+-                zf.write(full_path, arcname=rel_path, compress_type=compress_type)
++            stored = [
++                i.filename for i in src.infolist()
++                if i.compress_type == zipfile.ZIP_STORED and not i.filename.endswith("/")
++            ]
++
++    marker = output_apk_path + ".stored.txt"
++    with open(marker, "w", encoding="utf-8") as f:
++        f.write("\n".join(stored))
++    return marker
