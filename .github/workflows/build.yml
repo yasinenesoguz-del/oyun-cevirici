@@ -3,6 +3,8 @@ name: Android APK Derleyici
 on:
   push:
     branches: [ "main" ]
+  pull_request:
+    branches: [ "main" ]
   workflow_dispatch:
 
 concurrency:
@@ -26,6 +28,11 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
+      - name: Ren'Py Python Regresyon Testleri
+        env:
+          PYTHONPATH: app/src/main/python
+        run: python -m unittest discover -s app/src/test/python -p "test_*.py" -v
 
       - name: İkonu Telefon Boyutlarına Ölçekle
         run: |
