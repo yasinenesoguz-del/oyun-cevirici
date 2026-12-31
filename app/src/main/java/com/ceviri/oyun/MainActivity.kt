@@ -597,12 +597,12 @@ class MainActivity : AppCompatActivity() {
             orientation = RadioGroup.VERTICAL
             radioOnline = RadioButton(this@MainActivity).apply {
                 id = 1
-                text = "Çevrimiçi Motor (Ücretsiz & Hızlı)"
+                text = "Çevrimiçi Motor (Google / MyMemory)"
                 isChecked = true
             }
             radioOffline = RadioButton(this@MainActivity).apply {
                 id = 2
-                text = "Çevrimdışı Yerel AI (OPUS-MT / ONNX)"
+                text = "Çevrimdışı Yerel Model (ONNX)"
             }
             addView(radioOnline)
             addView(radioOffline)
@@ -652,7 +652,7 @@ class MainActivity : AppCompatActivity() {
         pageTranslate.addView(modeCard)
 
         btnStart = Button(this).apply {
-            text = "3. ÇEVİR VE APK OLUŞTUR"
+            text = "4. ÇEVİR VE APK OLUŞTUR"
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -1459,7 +1459,8 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
             }
             modelsListContainer.addView(emptyCard)
-            radioOffline.text = "Çevrimdışı Yerel AI (Model Yok)"
+            radioOffline.text = "Çevrimdışı Yerel Model (Model Yok)"
+            radioOffline.isEnabled = false
             if (::homeModelSpinner.isInitialized) {
                 homeModelSpinner.adapter = ArrayAdapter(
                     this, android.R.layout.simple_spinner_item,
@@ -1473,7 +1474,8 @@ class MainActivity : AppCompatActivity() {
         if (selectedOfflineModelName == null || models.none { it.name == selectedOfflineModelName }) {
             selectedOfflineModelName = models.first().name
         }
-        radioOffline.text = "Çevrimdışı Yerel AI (Aktif: $selectedOfflineModelName)"
+        radioOffline.text = "Çevrimdışı Yerel Model (Aktif: $selectedOfflineModelName)"
+        radioOffline.isEnabled = true
         if (::homeModelSpinner.isInitialized) {
             val modelNames = models.map { it.name }
             homeModelSpinner.adapter = ArrayAdapter(
@@ -1776,7 +1778,7 @@ class MainActivity : AppCompatActivity() {
         btnStart.isEnabled = false
         errorSolverCard.visibility = View.GONE
         btnInstallApk.visibility = View.GONE
-        updateProgress(1, "Çeviri motoru hazırlanıyor...", "Ne Yapılıyor: ${mode.uppercase()} motoru başlatılıyor ve disk alanı hazırlanıyor.")
+        updateProgress(1, "Çeviri motoru hazırlanıyor...", "Ne Yapılıyor: $sourceCode → $targetCode çeviri hattı hazırlanıyor; ${mode.uppercase()} motoru ve çalışma alanı kontrol ediliyor.")
         appendLog("[İŞLEM] Çeviri başladı ($sourceCode → $targetCode, Mod: ${mode.uppercase()}, Motor: $providerName, APK: $apkMb MB)...")
 
         thread {
