@@ -866,6 +866,12 @@ class OfflineModelManager:
                 "ONNX modeli eksik: encoder, decoder ve desteklenen vocab/tokenizer birlikte bulunmalı."
             )
         if self._toz_config is not None:
+            # Prefer the manifest-selected quantized graphs; retain FP32 as fallback.
+            preferred_encoder = os.path.join(selected_root, self._toz_config.get("encoder_file", "encoder.onnx"))
+            preferred_decoder = os.path.join(selected_root, self._toz_config.get("decoder_file", "decoder.onnx"))
+            if os.path.isfile(preferred_encoder) and os.path.isfile(preferred_decoder):
+                self.encoder_path = preferred_encoder
+                self.decoder_path = preferred_decoder
             if self._toz_target_tag_id is None or self._toz_target_tag_id < 0:
                 raise RuntimeError("Töz tokenizer hedef dil etiketi config.json içinde bulunamadı.")
             tokenizer_file = self._toz_config.get("tokenizer_file", "tokenizer.model")
