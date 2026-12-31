@@ -766,7 +766,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                     batch = futures[fut]
                     batch_res = fut.result()
                     for orig, raw_tr in batch_res.items():
-                        final_tr = protector.unmask(raw_tr, tokens_map[orig])
+                        final_tr = protector.unmask(raw_tr, tokens_map[orig], original=orig)
                         cached_map[orig] = final_tr
                         new_pairs[orig] = final_tr
 
