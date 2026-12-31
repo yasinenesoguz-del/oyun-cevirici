@@ -950,7 +950,7 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
         # A Kirikiri APK often contains metadata JSON or loose assets beside
         # its XP3 archives. Detect the archive before the generic HTML scanner.
         xp3_present = any(
-            filename.lower().endswith(".xp3")
+            filename.lower().endswith(".xp3") and filename.lower() != "patch.xp3"
             for current, dirs, files in os.walk(work_dir)
             for filename in files
         )
