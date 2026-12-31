@@ -119,6 +119,52 @@ COMMON_ENGLISH_STARTERS = {
 }
 
 
+LIBRARY_UI_WORDS = {
+    "continue", "start", "new game", "load", "save", "auto", "skip", "history",
+    "settings", "preferences", "options", "controls", "audio", "music", "sound",
+    "voice", "volume", "display", "fullscreen", "windowed", "language", "gallery",
+    "extras", "credits", "help", "about", "main menu", "return", "back", "next",
+    "close", "cancel", "confirm", "ok", "yes", "no", "exit", "quit", "pause",
+    "resume", "restart", "retry", "inventory", "items", "equipment", "skills",
+    "status", "stats", "map", "quests", "journal", "shop", "buy", "sell", "use",
+    "equip", "drop", "locked", "unlocked", "chapter", "episode", "day", "night",
+    "morning", "afternoon", "evening", "oh", "ah", "hey", "hello", "hi", "hmm",
+    "thanks", "sorry", "wait", "stop", "look", "come", "go"
+}
+
+def is_library_player_text(value, allow_single_word=False):
+    """Reject resource names, identifiers and code-like strings before translation."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if len(text) < 2 or len(text) > 1200:
+        return False
+    if any(ord(ch) < 32 and ch not in "\t\r\n" for ch in text):
+        return False
+    if text.casefold().strip(" .!?…") in LIBRARY_UI_WORDS:
+        return True
+    if re.search(r"(?i)(?:^|[\s\"'])[\w.-]+\.(?:ttf|otf|woff2?|png|jpe?g|webp|svg|ogg|mp3|wav|mp4|json|xml|css|js|py|rpyc?|apk|dex|so)\b", text):
+        return False
+    if re.search(r"\b[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*\b", text):
+        return False
+    if re.search(r"\b[A-Za-z_][A-Za-z0-9]*_[A-Za-z0-9_]+\b", text):
+        return False
+    if re.search(r"(?<![A-Za-z])[A-Za-z]+[A-Z][A-Za-z0-9]*(?![A-Za-z])", text):
+        return False
+    if any(token in text for token in ("::", "://", "\\", "{%", "%}", "=>", "==", "!=", "&&", "||", "${")):
+        return False
+    if re.search(r"(?i)^\s*(?:def|class|function|import|from|return|yield|lambda|var|let|const|if|else|for|while|switch|case|break|continue|init|label|screen|transform|translate|python|jump|call|menu|play|show|hide|image|style|key)\b", text):
+        return False
+    if re.fullmatch(r"[\d\s\W_]+", text):
+        return False
+    words = re.findall(r"[A-Za-z_][A-Za-z0-9_']*", text)
+    if len(words) == 1:
+        return bool(allow_single_word)
+    identifiers = [w for w in words if "_" in w or re.search(r"[a-z][A-Z]", w)]
+    if len(identifiers) >= max(1, (len(words) + 1) // 2):
+        return False
+    return bool(re.search(r"[A-Za-z]", text))
+
 class TranslationMemoryDB:
     def __init__(self, db_path):
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
@@ -206,7 +252,10 @@ class TranslationMemoryDB:
         now = int(time.time())
         rows = [
             (self._hash(s, scope), s, d, scope, "machine", "translation", now)
-            for s, d in pairs.items() if s and d
+            for s, d in pairs.items()
+            if is_library_player_text(s) and isinstance(d, str) and d.strip()
+            and d.strip().casefold() != s.strip().casefold()
+            and is_library_player_text(d, allow_single_word=True)
         ]
         self.conn.executemany(
             """INSERT OR REPLACE INTO translations
@@ -270,16 +319,24 @@ def translation_library_list_json(db_path, query="", status_filter="all", limit=
         rows = db.conn.execute(
             "SELECT src_hash, src, dst, scope, status, origin, updated_at FROM translations WHERE "
             + visible + (" AND " + " AND ".join(where) if where else "")
-            + " ORDER BY updated_at DESC, src COLLATE NOCASE LIMIT ?",
-            args + [limit]
+            + " ORDER BY updated_at DESC, src COLLATE NOCASE",
+            args
         ).fetchall()
+        # Hide historical technical/resource strings without deleting user data.
+        rows = [row for row in rows
+                if is_library_player_text(row[1] or "")
+                and is_library_player_text(row[2] or "", allow_single_word=True)
+                and (row[1] or "").strip().casefold() != (row[2] or "").strip().casefold()]
         payload = {
-            "total": total, "approved": approved, "machine": machine, "legacy": legacy,
+            "total": len(rows),
+            "approved": sum(1 for row in rows if row[4] == "approved"),
+            "machine": sum(1 for row in rows if row[4] == "machine"),
+            "legacy": sum(1 for row in rows if row[4] == "legacy"),
             "entries": [
                 {"hash": row[0], "source": row[1] or "", "translation": row[2] or "",
                  "scope": row[3] or "", "status": row[4] or "legacy",
                  "origin": row[5] or "legacy", "updated_at": int(row[6] or 0)}
-                for row in rows
+                for row in rows[:limit]
             ]
         }
         return json.dumps(payload, ensure_ascii=False)
@@ -1147,6 +1204,11 @@ def _translate_online_batch_resilient(batch_items, source_lang='en', target_lang
 def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google"):
     if not lines:
         return []
+    input_lines = list(lines)
+    # Preserve positional alignment, but never translate or store technical strings.
+    lines = [line for line in input_lines if is_library_player_text(line)]
+    if not lines:
+        return input_lines
 
     db_path = os.path.join(os.path.dirname(models_dir), "translation_memory.db")
     tm_db = TranslationMemoryDB(db_path)
@@ -1305,7 +1367,9 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
         if new_pairs:
             tm_db.save_many(new_pairs, scope=cache_scope)
 
-        return [cached_map.get(line, line) for line in lines]
+        translated_by_source = {line: cached_map.get(line, line) for line in lines}
+        return [translated_by_source.get(line, line) if is_library_player_text(line) else line
+                for line in input_lines]
     finally:
         if manager is not None:
             manager.close()

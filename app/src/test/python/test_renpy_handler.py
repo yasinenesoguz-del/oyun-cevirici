@@ -77,5 +77,28 @@ class RenPyFilterTests(unittest.TestCase):
             os.unlink(path)
 
 
+    def test_code_and_asset_like_strings_are_rejected(self):
+        for value in (
+            "bizudgothic-regular.ttf",
+            "H.who_args",
+            "color",
+            "player_health",
+            "assets/images/background.png",
+        ):
+            with self.subTest(value=value):
+                self.assertFalse(renpy_handler._is_clean_dialogue(value))
+
+    def test_no_fake_translation_is_written_when_translator_returns_source(self):
+        with tempfile.TemporaryDirectory() as root:
+            game_dir = os.path.join(root, "game")
+            os.makedirs(game_dir)
+            with open(os.path.join(game_dir, "script.rpy"), "w", encoding="utf-8") as handle:
+                handle.write('label start:\n    "This is a real dialogue line."\n')
+            with self.assertRaisesRegex(ValueError, "gerçek Türkçe çeviri üretilemedi"):
+                renpy_handler.process_renpy_game(game_dir, lambda lines: list(lines))
+            generated = os.path.join(game_dir, "tl", "turkish", "00_auto_turkish.rpy")
+            self.assertFalse(os.path.exists(generated))
+
+
 if __name__ == "__main__":
     unittest.main()
