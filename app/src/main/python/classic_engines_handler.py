@@ -3,9 +3,44 @@ import re
 import zlib
 import struct
 
+RUBY_UI_WORDS = {
+    "continue", "start", "new game", "load", "save", "options", "settings",
+    "yes", "no", "ok", "cancel", "back", "next", "exit", "quit", "inventory",
+    "items", "equipment", "skills", "status", "map", "quests", "journal",
+    "shop", "buy", "sell", "use", "equip", "drop", "attack", "defend",
+}
+
+
+def _is_ruby_player_text(value):
+    """Conservative filter: avoid translating Ruby identifiers and resource keys."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if len(text) < 2 or len(text) > 1000 or not any(ch.isalpha() for ch in text):
+        return False
+    if any(token in text for token in ("/", "\\", "::", "://", "=", "@", "$")):
+        return False
+    if re.match(r"^(?:def|class|module|require|include|if|unless|while|until|case|when|begin|rescue|ensure|end|return|yield|super|self)\b", text, re.IGNORECASE):
+        return False
+    if text.lower().endswith((".png", ".jpg", ".ogg", ".wav", ".mp3", ".rb", ".rvdata")):
+        return False
+    words = re.findall(r"[A-Za-z_][A-Za-z0-9_']*", text)
+    if not words:
+        return False
+    if len(words) == 1:
+        return text.lower() in RUBY_UI_WORDS
+    if len(words) > 1 and all("_" in word for word in words):
+        return False
+    return True
+
+
 # ==========================================================
 # 1. KIRIKIRI / KIRIKIRI2 (.xp3 & .ks senaryo dosyaları)
 # ==========================================================
+
+def _is_ruby_data_path(path):
+    return isinstance(path, str) and path.lower().endswith((".rvdata2", ".rvdata", ".rxdata"))
+
 
 def _safe_output_path(out_root, member_name):
     """Reject archive paths that escape the extraction root."""
@@ -189,6 +224,11 @@ def _extract_rgss_archive(arc_path):
                     key = (key * 7 + 3) & 0xFFFFFFFF
                     if data_size < 0 or data_size > 512 * 1024 * 1024 or f.tell() + data_size > archive_size:
                         break
+                    # Only extract RPG Maker database/script data needed for translation.
+                    # Graphics, audio, executables and unrelated assets stay inside the original archive.
+                    if not _is_ruby_data_path(rel_name):
+                        f.seek(data_size, os.SEEK_CUR)
+                        continue
                     enc_data = bytearray(f.read(data_size))
                     if len(enc_data) != data_size:
                         break
@@ -237,6 +277,8 @@ def _extract_rgss_archive(arc_path):
                     if target_p is None:
                         continue
                     if offset < 0 or size < 0 or size > 512 * 1024 * 1024 or offset + size > archive_size:
+                        continue
+                    if not _is_ruby_data_path(target_p):
                         continue
                     entries.append((target_p, offset, size, start_key))
 
@@ -316,11 +358,7 @@ def _translate_ruby_marshal_file(file_path, translator_fn):
                     text_end = text_start + str_len
                     if 2 <= str_len <= 1000 and text_end <= len(buf):
                         raw_str = buf[text_start:text_end].decode("utf-8")
-                        if (
-                            any(ch.isalpha() for ch in raw_str)
-                            and not raw_str.startswith(("$", "@", "Graphics/", "Audio/", "Data/"))
-                            and not raw_str.endswith((".png", ".ogg", ".wav", ".mp3", ".rb"))
-                        ):
+                        if _is_ruby_player_text(raw_str):
                             candidates.append((pos, text_end, raw_str))
                             pos = text_end
                             continue

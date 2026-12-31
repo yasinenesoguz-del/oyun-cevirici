@@ -2,7 +2,7 @@ import os
 import tempfile
 import unittest
 
-from classic_engines_handler import _safe_output_path
+from classic_engines_handler import _safe_output_path, _is_ruby_player_text, _is_ruby_data_path
 
 
 class ArchivePathSafetyTests(unittest.TestCase):
@@ -11,6 +11,22 @@ class ArchivePathSafetyTests(unittest.TestCase):
             self.assertIsNone(_safe_output_path(root, "../../outside.txt"))
             self.assertIsNone(_safe_output_path(root, "/tmp/outside.txt"))
             self.assertIsNone(_safe_output_path(root, "C:/outside.txt"))
+
+    def test_rgss_extraction_allowlist_contains_only_ruby_data(self):
+        self.assertTrue(_is_ruby_data_path("Data/Map001.rvdata2"))
+        self.assertTrue(_is_ruby_data_path("Data/Actors.rxdata"))
+        self.assertFalse(_is_ruby_data_path("Graphics/Characters/Hero.png"))
+        self.assertFalse(_is_ruby_data_path("Audio/BGM/theme.ogg"))
+
+    def test_ruby_filter_rejects_code_identifiers_and_resource_paths(self):
+        for value in ("Game_Actor", "Graphics/Characters/Hero.png", "Window_Base", "$game_switches"):
+            with self.subTest(value=value):
+                self.assertFalse(_is_ruby_player_text(value))
+
+    def test_ruby_filter_keeps_dialogue_and_known_menu_labels(self):
+        self.assertTrue(_is_ruby_player_text("I will see you tomorrow."))
+        self.assertTrue(_is_ruby_player_text("Continue"))
+        self.assertFalse(_is_ruby_player_text("UnrecognizedIdentifier"))
 
     def test_accepts_safe_relative_path_inside_root(self):
         with tempfile.TemporaryDirectory() as root:
