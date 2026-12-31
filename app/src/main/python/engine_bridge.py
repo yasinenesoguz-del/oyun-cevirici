@@ -680,7 +680,8 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
 
     protector = TagAndNameProtector(extra_names=detected_names)
     unique_lines = list(dict.fromkeys(lines))
-    cache_scope = f"{mode}:{model_name or provider}:source={source_lang}:target={target_lang}"
+    engine_scope = model_name if mode == "offline" and model_name else provider
+    cache_scope = f"{mode}:{engine_scope}:source={source_lang}:target={target_lang}"
     cached_map = tm_db.get_many(unique_lines, scope=cache_scope)
 
     to_translate = []
@@ -694,7 +695,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
             cached_map[u_line] = u_line
             continue
         low = stripped.lower()
-        if target_lang == "tr" and low in COMMON_GAME_TERMS:
+        if source_lang == "en" and target_lang == "tr" and low in COMMON_GAME_TERMS:
             tr_term = COMMON_GAME_TERMS[low]
             cached_map[u_line] = tr_term
             new_pairs[u_line] = tr_term
@@ -757,7 +758,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
             batches = [masked_items[i:i + 25] for i in range(0, len(masked_items), 25)]
             completed = 0
             with ThreadPoolExecutor(max_workers=(3 if provider == "mymemory" else 5)) as pool:
-                futures = {pool.submit(_translate_online_batch_resilient, b): b for b in batches}
+                futures = {pool.submit(_translate_online_batch_resilient, b, source_lang, target_lang, provider): b for b in batches}
                 for fut in as_completed(futures):
                     batch = futures[fut]
                     batch_res = fut.result()
