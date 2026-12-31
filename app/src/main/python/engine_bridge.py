@@ -132,7 +132,7 @@ LIBRARY_UI_WORDS = {
     "thanks", "sorry", "wait", "stop", "look", "come", "go"
 }
 
-def is_library_player_text(value):
+def is_library_player_text(value, allow_single_word=False):
     """Reject resource names, identifiers and code-like strings before translation."""
     if not isinstance(value, str):
         return False
@@ -141,7 +141,7 @@ def is_library_player_text(value):
         return False
     if any(ord(ch) < 32 and ch not in "\t\r\n" for ch in text):
         return False
-    if text.casefold() in LIBRARY_UI_WORDS:
+    if text.casefold().strip(" .!?…") in LIBRARY_UI_WORDS:
         return True
     if re.search(r"(?i)(?:^|[\s\"'])[\w.-]+\.(?:ttf|otf|woff2?|png|jpe?g|webp|svg|ogg|mp3|wav|mp4|json|xml|css|js|py|rpyc?|apk|dex|so)\b", text):
         return False
@@ -159,7 +159,7 @@ def is_library_player_text(value):
         return False
     words = re.findall(r"[A-Za-z_][A-Za-z0-9_']*", text)
     if len(words) == 1:
-        return False
+        return bool(allow_single_word)
     identifiers = [w for w in words if "_" in w or re.search(r"[a-z][A-Z]", w)]
     if len(identifiers) >= max(1, (len(words) + 1) // 2):
         return False
@@ -255,7 +255,7 @@ class TranslationMemoryDB:
             for s, d in pairs.items()
             if is_library_player_text(s) and isinstance(d, str) and d.strip()
             and d.strip().casefold() != s.strip().casefold()
-            and is_library_player_text(d)
+            and is_library_player_text(d, allow_single_word=True)
         ]
         self.conn.executemany(
             """INSERT OR REPLACE INTO translations
@@ -325,7 +325,7 @@ def translation_library_list_json(db_path, query="", status_filter="all", limit=
         # Hide historical technical/resource strings without deleting user data.
         rows = [row for row in rows
                 if is_library_player_text(row[1] or "")
-                and is_library_player_text(row[2] or "")
+                and is_library_player_text(row[2] or "", allow_single_word=True)
                 and (row[1] or "").strip().casefold() != (row[2] or "").strip().casefold()]
         payload = {
             "total": len(rows),
