@@ -173,8 +173,8 @@ def diagnose_exception(exc):
         )
     if "Geçerli model bulunamadı" in raw or "ONNX modeli eksik" in raw or "Tokenizer" in raw:
         return (
-            "[HATA TÜRÜ: Çevrimdışı Model Uyumsuzluğu]\\n"
-            "• SEBEP: Model dosyaları mevcut olsa da beklenen encoder/decoder/tokenizer yapısı eşleşmiyor olabilir.\\n"
+            "[HATA TÜRÜ: Çevrimdışı Model Uyumsuzluğu]\n"
+            "• SEBEP: Model dosyaları mevcut olsa da beklenen encoder/decoder/tokenizer yapısı eşleşmiyor olabilir.\n"
             "• ÇÖZÜM: Modeller sekmesinde seçili modeli gerçek çeviri testiyle doğrulayın; başarısızsa doğru dil çifti ve desteklenen ONNX dışa aktarımını kullanın."
         )
     if "Henüz harici bir model" in raw:
@@ -191,8 +191,8 @@ def diagnose_exception(exc):
         )
     if "Google Translate ücretsiz uç noktasına" in raw:
         return (
-            "[HATA TÜRÜ: Çevrimiçi Çeviri Sunucusuna Erişilemiyor]\\n"
-            "• SEBEP: Ücretsiz Google Translate uç noktası yanıt vermedi veya istek sınırına takıldı.\\n"
+            "[HATA TÜRÜ: Çevrimiçi Çeviri Sunucusuna Erişilemiyor]\n"
+            "• SEBEP: Ücretsiz Google Translate uç noktası yanıt vermedi veya istek sınırına takıldı.\n"
             "• ÇÖZÜM: Bir süre bekleyip yeniden deneyin ya da çevrimdışı modelinizi gerçek çeviri testiyle doğrulayın. Kaydedilmiş çeviri hafızası korunur."
         )
     if "Connection" in err_type or "Timeout" in err_type or "Max retries" in raw or "NameResolutionError" in raw:
