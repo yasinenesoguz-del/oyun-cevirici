@@ -21,7 +21,7 @@ class HtmlEngineTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             os.makedirs(os.path.join(root, "node_modules"), exist_ok=True)
             with open(os.path.join(root, "index.html"), "w", encoding="utf-8") as f:
-                f.write("<html><body><p>Hello there!</p><script>const secret = 'not dialogue';</script></body></html>")
+                f.write('<html><body><p>Hello there!</p><pre>const secret = 1;</pre><code>function runGame()</code><script>const secret = "not dialogue";</script></body></html>')
             with open(os.path.join(root, "data.json"), "w", encoding="utf-8") as f:
                 json.dump(
                     [{"code": 401, "parameters": ["Welcome to the game."]},
@@ -46,6 +46,8 @@ class HtmlEngineTests(unittest.TestCase):
             self.assertIn("Welcome to the game.", translated_batches)
             self.assertIn("Continue", translated_batches)
             self.assertNotIn("Do not translate vendor files.", translated_batches)
+            self.assertNotIn("const secret = 1;", translated_batches)
+            self.assertNotIn("function runGame()", translated_batches)
             self.assertEqual(captured["html_files"], 1)
             self.assertEqual(captured["json_files"], 1)
             self.assertEqual(captured["ks_files"], 1)
