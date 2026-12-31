@@ -56,8 +56,10 @@ def main():
     # Export with non-empty, representative sequence lengths. Dynamic axes allow
     # arbitrary sentence and generated-prefix lengths at inference time.
     src = torch.tensor([[translator.etiket["tr"], *sp.encode("Hello there."), 3]], dtype=torch.long)
-    src_mask = torch.ones_like(src, dtype=torch.bool)
-    memory = model.kodla(src, src_mask)
+    # Keep the ONNX mask inputs INT64 to match the Android runtime tensors;
+    # the wrappers convert them to bool before calling the model.
+    src_mask = torch.ones_like(src, dtype=torch.long)
+    memory = model.kodla(src, src_mask.to(torch.bool))
     decoder_ids = torch.tensor([[2, 100, 101]], dtype=torch.long)
 
     encoder_path = out / "encoder.onnx"
