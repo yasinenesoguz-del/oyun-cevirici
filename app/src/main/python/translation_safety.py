@@ -1,8 +1,4 @@
-"""Fail-closed integrity checks for game translation workspaces.
-
-Only explicitly approved player-facing translation outputs may change. All other
-files extracted from the original APK must remain byte-for-byte identical.
-"""
+"""Fail-closed integrity checks for game translation workspaces."""
 import hashlib
 import os
 import re
@@ -11,13 +7,11 @@ TOKEN_RE = re.compile(r"__XTAG(\d+)__")
 
 
 def snapshot_tree(root):
-    """Return SHA-256/size metadata for every regular file below root."""
     root = os.path.realpath(root)
     snapshot = {}
     for current, dirs, files in os.walk(root, followlinks=False):
         for dirname in list(dirs):
-            full = os.path.join(current, dirname)
-            if os.path.islink(full):
+            if os.path.islink(os.path.join(current, dirname)):
                 raise ValueError("Çeviri çalışma alanında sembolik klasör bulundu.")
         for filename in files:
             full = os.path.join(current, filename)
@@ -40,12 +34,11 @@ def _inside(path, root):
 
 def _allowed_change(path, engine, engine_root):
     path = path.replace("\\", "/").lstrip("./")
-    root = (engine_root or "").replace("\\\\", "/").strip("/")
+    root = (engine_root or "").replace("\\", "/").strip("/")
     if engine == "Ren'Py":
         if not root or not _inside(path, root):
             return False
-        rel = path[len(root):].lstrip("/")
-        parts = rel.split("/")
+        parts = path[len(root):].lstrip("/").split("/")
         return (
             len(parts) >= 2
             and parts[0] in ("tl", "x-tl")
@@ -53,22 +46,18 @@ def _allowed_change(path, engine, engine_root):
             and path.lower().endswith(".rpy")
         )
     if engine in ("HTML / RPG Maker MV-MZ", "TyranoScript / HTML", "JSON tabanlı görsel roman", "HTML"):
-        if not root or not _inside(path, root):
-            return False
-        return os.path.splitext(path)[1].lower() in (".html", ".htm", ".json", ".ks")
+        return bool(root and _inside(path, root)
+                    and os.path.splitext(path)[1].lower() in (".html", ".htm", ".json", ".ks"))
     if engine == "Kirikiri2 (.xp3)":
-        return (
-            os.path.basename(path).lower().startswith("auto_tr_")
-            and path.lower().endswith(".ks")
-            and "/patch/" in "/" + path.lower() + "/"
-        )
+        return (os.path.basename(path).lower().startswith("auto_tr_")
+                and path.lower().endswith(".ks")
+                and "/patch/" in "/" + path.lower() + "/")
     if engine == "RPG Maker XP / VX / VX Ace":
         return path.lower().endswith((".rvdata2", ".rvdata", ".rxdata"))
     return False
 
 
 def audit_tree_changes(root, baseline, engine, engine_root=""):
-    """Reject deletion or mutation of any non-allowlisted original file."""
     current = snapshot_tree(root)
     deleted = sorted(set(baseline) - set(current))
     if deleted:
@@ -84,18 +73,18 @@ def audit_tree_changes(root, baseline, engine, engine_root=""):
             "Oyun kodu veya çevrilmemesi gereken kaynak dosya değişti; güvenlik nedeniyle paketleme durduruldu: "
             + unexpected[0]
         )
-    return {"changed": changed, "added": added, "unchanged": len(set(baseline) & set(current)) - len(changed)}
+    return {"changed": changed, "added": added,
+            "unchanged": len(set(baseline) & set(current)) - len(changed)}
 
 
 def restore_protected_tokens(translated, original, tokens):
-    """Restore placeholders only when every protected token survives exactly once."""
     if not isinstance(translated, str):
         return original
     found = [int(value) for value in TOKEN_RE.findall(translated)]
-    expected = list(range(len(tokens)))
-    if sorted(found) != expected:
+    if sorted(found) != list(range(len(tokens))):
         return original
     restored = translated
     for index, token in enumerate(tokens):
-        restored = re.sub(r"\\s*__XTAG" + str(index) + r"__\\s*", lambda _m: token, restored)
+        restored = re.sub(r"\s*__XTAG" + str(index) + r"__\s*",
+                          lambda _match: token, restored)
     return restored.strip()
