@@ -328,6 +328,16 @@ class TranslationMemoryDB:
             )
             self.conn.commit()
 
+    def get_technical_fragments(self, limit=2000):
+        """Return recent reusable code/resource fragments for protecting future dialogue."""
+        rows = self.conn.execute(
+            """SELECT DISTINCT snippet FROM technical_sources
+               WHERE reason != 'dynamic_placeholder'
+               ORDER BY updated_at DESC LIMIT ?""",
+            (max(1, min(int(limit), 5000)),)
+        ).fetchall()
+        return [row[0] for row in rows if row and row[0]]
+
     def close(self):
         try:
             self.conn.close()
@@ -711,9 +721,14 @@ def diagnose_exception(exc):
 
 
 class TagAndNameProtector:
-    def __init__(self, extra_names=None, glossary_terms=None):
+    def __init__(self, extra_names=None, glossary_terms=None, protected_fragments=None):
         self.tag_pattern = re.compile(r'(\[[^\[\]]+\]|\{[^{}]+\}|<[^>]+>|\n|\\r|\\t|%%|%\d+\$[sdif]|%[sdif])')
         self.extra_names = set(extra_names or [])
+        self.protected_fragments = sorted(
+            {str(item).strip() for item in (protected_fragments or [])
+             if isinstance(item, str) and len(item.strip()) >= 2},
+            key=len, reverse=True
+        )
         self.glossary_terms = [
             item for item in (glossary_terms or [])
             if item.get("src_term") and item.get("dst_term")
@@ -754,6 +769,12 @@ class TagAndNameProtector:
 
     def mask(self, text):
         tokens = []
+        for fragment in self.protected_fragments:
+            pattern = re.compile(r'(?<!\w)' + re.escape(fragment) + r'(?!\w)')
+            def _rep_fragment(match):
+                tokens.append(match.group(0))
+                return f" __XTAG{len(tokens)-1}__ "
+            text = pattern.sub(_rep_fragment, text)
 
         def replacer(match):
             tokens.append(match.group(0))
@@ -1280,7 +1301,7 @@ def _translate_online_batch_resilient(batch_items, source_lang='en', target_lang
     return results
 
 
-def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google"):
+def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google", source_file=""):
     if not lines:
         return []
     input_lines = list(lines)
@@ -1311,7 +1332,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                     records.append({
                         "snippet": stripped,
                         "context": stripped,
-                        "source_file": "",
+                        "source_file": str(source_file or ""),
                         "reason": reason
                     })
             # Preserve dynamic placeholders separately while keeping their full
@@ -1321,7 +1342,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                     records.append({
                         "snippet": token,
                         "context": str(dialogue).strip(),
-                        "source_file": "",
+                        "source_file": str(source_file or ""),
                         "reason": "dynamic_placeholder"
                     })
             archive_db.save_technical_sources(records)
@@ -1357,9 +1378,11 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
         glossary_terms = translation_glossary_get_approved(
             db_path, source_lang, target_lang, scope="global", limit=500
         )
+        protected_fragments = tm_db.get_technical_fragments()
         protector = TagAndNameProtector(
             extra_names=detected_names,
-            glossary_terms=glossary_terms
+            glossary_terms=glossary_terms,
+            protected_fragments=protected_fragments
         )
         unique_lines = list(dict.fromkeys(lines))
         engine_scope = model_name if mode == "offline" and model_name else provider
@@ -1656,7 +1679,7 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             for filename in files
         )
 
-        def translator_fn(lines):
+        def translator_fn(lines, source_file=""):
             return translate_text_list(
                 lines,
                 mode=mode,
@@ -1666,6 +1689,7 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
                 source_lang=source_lang,
                 target_lang=target_lang,
                 provider=provider,
+                source_file=source_file,
             )
 
         if renpy_dir:
