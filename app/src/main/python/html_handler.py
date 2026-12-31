@@ -86,7 +86,13 @@ def process_html_game(www_dir, translator_fn, progress_cb=None):
             progress_cb(stats)
         except Exception:
             pass
-    return "TyranoScript / HTML" if has_tyrano else "HTML / RPG Maker MV-MZ"
+    if has_tyrano:
+        return "TyranoScript / HTML"
+    if stats["html_files"]:
+        return "HTML / RPG Maker MV-MZ"
+    if stats["json_files"]:
+        return "JSON tabanlı görsel roman"
+    return "HTML"
 
 
 def _translate_tyrano_ks_file(file_path, translator_fn):
