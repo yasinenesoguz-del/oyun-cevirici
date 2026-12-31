@@ -42,8 +42,8 @@ jobs:
 
       - name: Model paketini sıkıştır
         run: |
-          cd dist
-          zip -r toz-cevir-1-android-onnx.zip toz-cevir-1-onnx
+          cd dist/toz-cevir-1-onnx
+          zip -r ../toz-cevir-1-android-onnx.zip .
 
       - name: Sürüm varlığı olarak yayınla
         uses: softprops/action-gh-release@v2
