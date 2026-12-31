@@ -143,6 +143,7 @@ class MainActivity : AppCompatActivity() {
         uri?.let {
             showLoading("APK hazırlanıyor...")
             selectedApkFile = null
+            btnStart.visibility = View.GONE
             btnStart.isEnabled = false
             errorSolverCard.visibility = View.GONE
             btnInstallApk.visibility = View.GONE
@@ -185,6 +186,7 @@ class MainActivity : AppCompatActivity() {
                         hideLoading()
                         btnSelectApk.text = "APK değiştir"
                         btnStart.isEnabled = true
+                        if (activeTabIndex == 0) btnStart.visibility = View.VISIBLE
                         errorSolverCard.visibility = View.GONE
                         btnInstallApk.visibility = View.GONE
                         updateProgress(0, "Çeviriye hazır", dest.name + "  •  " + sizeMb + " MB")
@@ -457,6 +459,7 @@ class MainActivity : AppCompatActivity() {
 
         val appIconView = ImageView(this).apply {
             setImageResource(R.drawable.app_logo)
+            (drawable as? android.graphics.drawable.BitmapDrawable)?.setMipMap(true)
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -474,7 +477,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         titleText = TextView(this).apply {
-            text = "Red Game Translate"
+            text = if (resources.configuration.screenWidthDp < 370) "Red Game" else "Red Game Translate"
             textSize = 17f
             setTypeface(null, Typeface.BOLD)
             maxLines = 1
@@ -569,7 +572,7 @@ class MainActivity : AppCompatActivity() {
         pageSystem.visibility = if (index == 3) View.VISIBLE else View.GONE
         pageDiagnostics.visibility = if (index == 4) View.VISIBLE else View.GONE
         pageLibrary.visibility = if (index == 5) View.VISIBLE else View.GONE
-        btnStart.visibility = if (index == 0) View.VISIBLE else View.GONE
+        btnStart.visibility = if (index == 0 && selectedApkFile != null) View.VISIBLE else View.GONE
         pageScroll.scrollTo(0,0)
         if (index == 4) diagnosticsLogScrollView.post { diagnosticsLogScrollView.fullScroll(View.FOCUS_DOWN) }
 
@@ -1353,9 +1356,9 @@ class MainActivity : AppCompatActivity() {
             background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
                 intArrayOf(Color.parseColor("#252140"),Color.parseColor("#49399D"),Color.parseColor("#8460F6"))
             ).apply { cornerRadius = dp(26).toFloat() }
-            setPadding(dp(18),dp(18),dp(18),dp(16))
+            setPadding(dp(16),dp(14),dp(16),dp(12))
         }
-        gameInfoCard.setPadding(0,0,0,dp(8))
+        gameInfoCard.setPadding(0,0,0,0)
         gameNameText.textSize = 22f
         gameMetaText.textSize = 13f
         gameIconView.layoutParams = LinearLayout.LayoutParams(dp(48),dp(48)).apply { marginEnd = dp(12) }
@@ -1719,12 +1722,14 @@ class MainActivity : AppCompatActivity() {
         }
         if (lastErrorCode == "STORAGE_COPY") {
             selectedApkFile = null
+            btnStart.visibility = View.GONE
             btnStart.isEnabled = false
             pickApkLauncher.launch("application/vnd.android.package-archive")
             return
         }
         if (lastErrorCode == "ARCHIVE_ERR") {
             selectedApkFile = null
+            btnStart.visibility = View.GONE
             btnStart.isEnabled = false
             showLoading("APK dosyasını yeniden seçin...")
             pickApkLauncher.launch("application/vnd.android.package-archive")
