@@ -463,7 +463,9 @@ class MainActivity : AppCompatActivity() {
         if (index == 2) refreshReadyApksList()
         if (index == 3) updateStorageStatusUI()
         if (index == 4) diagnosticsLogScrollView.post { diagnosticsLogScrollView.fullScroll(View.FOCUS_DOWN) }
-        if (index == 5) refreshLibraryEntries()
+        if (index == 5) {
+            if (showGlossaryView) refreshGlossaryEntries() else refreshLibraryEntries()
+        }
         applyTheme()
     }
 
@@ -778,9 +780,9 @@ class MainActivity : AppCompatActivity() {
         val scope = Spinner(this).apply {
             adapter = ArrayAdapter(
                 this@MainActivity, android.R.layout.simple_spinner_item,
-                listOf("Genel kütüphane", "Bu oyun")
+                listOf("Genel kütüphane")
             ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
-            setSelection(if (existing?.optString("scope") == "game") 1 else 0)
+            setSelection(0)
         }
         val caseSensitive = CheckBox(this).apply {
             text = "Büyük/küçük harfe duyarlı"
@@ -813,7 +815,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 saveGlossaryTerm(
                     source.text.toString(), target.text.toString(), "en", "tr",
-                    if (scope.selectedItemPosition == 1) "game" else "global",
+                    "global",
                     categoryValue, caseSensitive.isChecked, approved.isChecked,
                     context.text.toString()
                 )
