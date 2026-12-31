@@ -1335,7 +1335,7 @@ class OfflineModelManager:
             java_ids = jclass("java.util.ArrayList")()
             for token_id in ids:
                 if int(token_id) not in {self.eos_id, self.pad_id, self.decoder_start_id}:
-                    java_ids.add(int(token_id))
+                    java_ids.add(jclass("java.lang.Integer").valueOf(str(token_id)))
             return str(self._toz_tokenizer.decodeSmart(java_ids))
         skip_ids = {self.eos_id, self.pad_id, self.decoder_start_id}
         pieces = [self.id_to_token.get(i, "") for i in ids if i not in skip_ids]
@@ -1347,8 +1347,6 @@ class OfflineModelManager:
         from java import jclass
 
         OrtEnvironment = jclass("ai.onnxruntime.OrtEnvironment")
-        OnnxTensor = jclass("ai.onnxruntime.OnnxTensor")
-        LongBuffer = jclass("java.nio.LongBuffer")
 
         if self._ort_env is None:
             self._ort_env = OrtEnvironment.getEnvironment()
@@ -1395,58 +1393,17 @@ class OfflineModelManager:
         enc_session = self._encoder_session
         dec_session = self._decoder_session
 
+        greedy = jclass("com.ceviri.oyun.OnnxGreedy")
         results = []
-        try:
-            for line in lines:
-                if not line.strip():
-                    results.append(line)
-                    continue
-                input_ids = self._encode_text(line)
-                seq_len = len(input_ids)
-                shape = [1, seq_len]
-
-                inp_tensor = OnnxTensor.createTensor(env, LongBuffer.wrap(input_ids), shape)
-                mask_tensor = OnnxTensor.createTensor(env, LongBuffer.wrap([1] * seq_len), shape)
-
-                enc_inputs = jclass("java.util.HashMap")()
-                enc_inputs.put("input_ids", inp_tensor)
-                enc_inputs.put("attention_mask", mask_tensor)
-
-                enc_out = enc_session.run(enc_inputs)
-                hidden_state = enc_out.get(0)
-
-                generated = [self.decoder_start_id]
-                for _ in range(96):
-                    dec_ids_tensor = OnnxTensor.createTensor(
-                        env, LongBuffer.wrap(generated), [1, len(generated)]
-                    )
-                    dec_inputs = jclass("java.util.HashMap")()
-                    decoder_input_name = "decoder_input_ids" if self._toz_config is not None else "input_ids"
-                    dec_inputs.put(decoder_input_name, dec_ids_tensor)
-                    dec_inputs.put("encoder_hidden_states", hidden_state)
-                    dec_inputs.put("encoder_attention_mask", mask_tensor)
-
-                    dec_out = dec_session.run(dec_inputs)
-                    logits = dec_out.get(0).getValue()
-                    last_row = list(logits[0][-1])
-                    next_id = max(range(len(last_row)), key=last_row.__getitem__)
-
-                    dec_out.close()
-                    dec_ids_tensor.close()
-
-                    if next_id == self.eos_id:
-                        break
-                    generated.append(next_id)
-
-                enc_out.close()
-                inp_tensor.close()
-                mask_tensor.close()
-
-                decoded = self._decode_ids(generated)
-                results.append(decoded if decoded else line)
-        finally:
-            pass  # Sessions are reused across translation chunks and closed by close().
-
+        for line in lines:
+            if not line.strip():
+                results.append(line)
+                continue
+            ids = self._encode_text(line)
+            generated = greedy.run(env, enc_session, dec_session, ids,
+                                   self.decoder_start_id, self.eos_id, 256)
+            decoded = self._decode_ids(generated)
+            results.append(decoded if decoded else line)
         return results
 
     def close(self):
