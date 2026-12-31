@@ -143,6 +143,7 @@ class MainActivity : AppCompatActivity() {
         uri?.let {
             showLoading("APK hazırlanıyor...")
             selectedApkFile = null
+            btnStart.visibility = View.GONE
             btnStart.isEnabled = false
             errorSolverCard.visibility = View.GONE
             btnInstallApk.visibility = View.GONE
@@ -183,14 +184,19 @@ class MainActivity : AppCompatActivity() {
                     updateGameInfoCard(dest) // ağır iş: arka planda çalışır
                     runOnUiThread {
                         hideLoading()
+                        btnSelectApk.text = "APK değiştir"
                         btnStart.isEnabled = true
-                        updateProgress(0, "Hazır • Çeviri başlatılabilir ($sizeMb MB)", "Ne Yapılıyor: Dosya doğrulandı (${dest.name}). Başlatmak için 3. butona dokunun.")
+                        if (activeTabIndex == 0) btnStart.visibility = View.VISIBLE
+                        errorSolverCard.visibility = View.GONE
+                        btnInstallApk.visibility = View.GONE
+                        updateProgress(0, "Çeviriye hazır", dest.name + "  •  " + sizeMb + " MB")
                         appendLog("[APK] Seçildi: ${gameNameText.text} ($sizeMb MB)")
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
                         hideLoading()
-                        btnStart.isEnabled = true
+                        selectedApkFile = null
+                        btnStart.isEnabled = false
                         showErrorSolver("STORAGE_COPY", "APK Kopyalama Hatası", "Dosya kopyalanırken depolama veya okuma hatası oluştu: ${e.message}")
                         appendLog("[HATA] APK okunamadı: ${e.message}")
                     }
@@ -398,7 +404,7 @@ class MainActivity : AppCompatActivity() {
         topHeaderBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(36, 28, 36, 12)
+            setPadding(dp(16), dp(10), dp(10), dp(10))
         }
 
         storageBadgeBtn = Button(this).apply {
@@ -409,9 +415,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { checkAllFilesPermission(openSettingsIfMissing = true) }
         }
 
-        val spacer = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
-        }
+
 
         themeToggleBtn = Button(this).apply {
             textSize = 11f
@@ -425,9 +429,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        topHeaderBar.addView(storageBadgeBtn)
-        topHeaderBar.addView(spacer)
-        topHeaderBar.addView(themeToggleBtn)
+
         rootContainer.addView(topHeaderBar)
 
         pageScroll = ScrollView(this).apply {
@@ -457,6 +459,7 @@ class MainActivity : AppCompatActivity() {
 
         val appIconView = ImageView(this).apply {
             setImageResource(R.drawable.app_logo)
+            (drawable as? android.graphics.drawable.BitmapDrawable)?.setMipMap(true)
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -474,7 +477,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         titleText = TextView(this).apply {
-            text = "Red Game Translate"
+            text = if (resources.configuration.screenWidthDp < 370) "Red Game" else "Red Game Translate"
             textSize = 17f
             setTypeface(null, Typeface.BOLD)
             maxLines = 1
@@ -491,7 +494,13 @@ class MainActivity : AppCompatActivity() {
         titleCol.addView(subtitleText)
         headerCard.addView(appIconView)
         headerCard.addView(titleCol)
-        scrollContent.addView(headerCard)
+        topHeaderBar.setPadding(dp(16), dp(8), dp(8), dp(8))
+        headerCard.setPadding(0,0,0,0)
+        appIconView.layoutParams = LinearLayout.LayoutParams(dp(38),dp(38)).apply { marginEnd = dp(10) }
+        titleText.textSize = 15f
+        subtitleText.textSize = 12f
+        topHeaderBar.addView(headerCard, LinearLayout.LayoutParams(0,-2,1f))
+        scrollContent.setPadding(dp(16),dp(6),dp(16),dp(16))
 
         buildTranslateTab()
         buildModelsTab()
@@ -508,6 +517,9 @@ class MainActivity : AppCompatActivity() {
         scrollContent.addView(pageLibrary)
         pageScroll.addView(scrollContent)
         rootContainer.addView(pageScroll)
+        rootContainer.addView(btnStart, LinearLayout.LayoutParams(-1,-2).apply {
+            setMargins(dp(16),dp(6),dp(16),dp(8))
+        })
 
         bottomNavBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -528,8 +540,9 @@ class MainActivity : AppCompatActivity() {
         bottomNavBar.addView(navBtnTranslate)
         bottomNavBar.addView(navBtnModels)
         bottomNavBar.addView(navBtnReadyApks)
-        bottomNavBar.addView(navBtnSystem)
-        bottomNavBar.addView(navBtnDiagnostics)
+        listOf(navBtnDiagnostics, navBtnSystem, themeToggleBtn).forEach {
+            topHeaderBar.addView(it, LinearLayout.LayoutParams(dp(48),dp(48)))
+        }
         bottomNavBar.addView(navBtnLibrary)
         rootContainer.addView(bottomNavBar)
 
@@ -559,17 +572,10 @@ class MainActivity : AppCompatActivity() {
         pageSystem.visibility = if (index == 3) View.VISIBLE else View.GONE
         pageDiagnostics.visibility = if (index == 4) View.VISIBLE else View.GONE
         pageLibrary.visibility = if (index == 5) View.VISIBLE else View.GONE
-        if (index == 1) refreshInstalledModelsList()
-        if (index == 2) refreshReadyApksList()
-        if (index == 3) updateStorageStatusUI()
+        btnStart.visibility = if (index == 0 && selectedApkFile != null) View.VISIBLE else View.GONE
+        pageScroll.scrollTo(0,0)
         if (index == 4) diagnosticsLogScrollView.post { diagnosticsLogScrollView.fullScroll(View.FOCUS_DOWN) }
-        if (index == 5) {
-            when {
-                showTechnicalView -> refreshTechnicalSources()
-                showGlossaryView -> refreshGlossaryEntries()
-                else -> refreshLibraryEntries()
-            }
-        }
+
         applyTheme()
     }
 
@@ -858,8 +864,8 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, 12) }
             background = makeRoundedCard(
-                if (isDarkMode) "#1C1E24" else "#FFFFFF",
-                if (isDarkMode) "#2E323B" else "#DCD3C6", 18f
+                if (isDarkMode) "#1D1D25" else "#FFFFFF",
+                if (isDarkMode) "#2E323B" else "#DFDFEB", 18f
             )
         }
         card.addView(TextView(this).apply {
@@ -951,8 +957,8 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, 12) }
             background = makeRoundedCard(
-                if (isDarkMode) "#1C1E24" else "#FFFFFF",
-                if (isDarkMode) "#2E323B" else "#DCD3C6", 18f
+                if (isDarkMode) "#1D1D25" else "#FFFFFF",
+                if (isDarkMode) "#2E323B" else "#DFDFEB", 18f
             )
         }
         card.addView(TextView(this).apply {
@@ -1145,8 +1151,8 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { setMargins(0, 0, 0, 12) }
             background = makeRoundedCard(
-                if (isDarkMode) "#1C1E24" else "#FFFFFF",
-                if (isDarkMode) "#2E323B" else "#DCD3C6", 18f
+                if (isDarkMode) "#1D1D25" else "#FFFFFF",
+                if (isDarkMode) "#2E323B" else "#DFDFEB", 18f
             )
         }
         val statusText = TextView(this).apply {
@@ -1292,7 +1298,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         gameIconView = ImageView(this).apply {
-            setImageResource(R.drawable.app_logo)
+            visibility = View.GONE
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
@@ -1310,13 +1316,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         gameNameText = TextView(this).apply {
-            text = "Henüz Oyun Seçilmedi"
+            text = "Oyununu seç"
+            textSize = 23f
             textSize = 15f
             setTypeface(null, Typeface.BOLD)
         }
 
         gameMetaText = TextView(this).apply {
-            text = "Aşağıdaki butondan çevirmek istediğiniz .apk dosyasını seçin"
+            text = "Başlamak için bir oyun APK’sı ekle."
             textSize = 12f
             setPadding(0, 4, 0, 0)
         }
@@ -1325,10 +1332,10 @@ class MainActivity : AppCompatActivity() {
         gameTextCol.addView(gameMetaText)
         gameInfoCard.addView(gameIconView)
         gameInfoCard.addView(gameTextCol)
-        pageTranslate.addView(gameInfoCard)
+
 
         btnSelectApk = Button(this).apply {
-            text = "1. Oyun APK Dosyası Seç"
+            text = "＋   APK seç"
             textSize = 14f
             isAllCaps = false
             layoutParams = LinearLayout.LayoutParams(
@@ -1344,7 +1351,20 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        pageTranslate.addView(btnSelectApk)
+        val hero = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                intArrayOf(Color.parseColor("#252140"),Color.parseColor("#49399D"),Color.parseColor("#8460F6"))
+            ).apply { cornerRadius = dp(26).toFloat() }
+            setPadding(dp(16),dp(14),dp(16),dp(12))
+        }
+        gameInfoCard.setPadding(0,0,0,0)
+        gameNameText.textSize = 22f
+        gameMetaText.textSize = 13f
+        gameIconView.layoutParams = LinearLayout.LayoutParams(dp(48),dp(48)).apply { marginEnd = dp(12) }
+        hero.addView(gameInfoCard)
+        hero.addView(btnSelectApk, LinearLayout.LayoutParams(-1,dp(48)))
+        pageTranslate.addView(hero,LinearLayout.LayoutParams(-1,-2).apply { bottomMargin = dp(12) })
 
         languageCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1355,8 +1375,8 @@ class MainActivity : AppCompatActivity() {
             ).apply { setMargins(0, 0, 0, 16) }
         }
         val languageTitle = TextView(this).apply {
-            text = "2. KAYNAK VE HEDEF DİL"
-            textSize = 12f
+            text = "Diller"
+            textSize = 16f
             setTypeface(null, Typeface.BOLD)
             setPadding(0, 0, 0, 12)
             setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
@@ -1376,7 +1396,7 @@ class MainActivity : AppCompatActivity() {
         sourceLangSpinner = Spinner(this)
         targetLangSpinner = Spinner(this)
         val languageNames = languageOptions.map { it.first }
-        val languageAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, languageNames).also {
+        val languageAdapter = choiceAdapter(this, android.R.layout.simple_spinner_item, languageNames).also {
             it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         }
         sourceLangSpinner.adapter = languageAdapter
@@ -1385,23 +1405,34 @@ class MainActivity : AppCompatActivity() {
         sourceLangSpinner.setSelection(savedPrefs.getInt("source_lang_index", 0).coerceIn(languageOptions.indices))
         targetLangSpinner.setSelection(savedPrefs.getInt("target_lang_index", 2).coerceIn(languageOptions.indices))
         sourceColumn.addView(TextView(this).apply {
-            text = "Şu dilden"
+            text = "Kaynak"
             textSize = 11f
             setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
         })
         sourceColumn.addView(sourceLangSpinner)
         targetColumn.addView(TextView(this).apply {
-            text = "Şu dile"
+            text = "Hedef"
             textSize = 11f
             setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
         })
         targetColumn.addView(targetLangSpinner)
         languageRow.addView(sourceColumn)
+        languageRow.addView(Button(this).apply {
+            text = "⇄"
+            textSize = 22f
+            contentDescription = "Dilleri değiştir"
+            setPadding(0,0,0,0)
+            setOnClickListener {
+                val source = sourceLangSpinner.selectedItemPosition
+                sourceLangSpinner.setSelection(targetLangSpinner.selectedItemPosition)
+                targetLangSpinner.setSelection(source)
+            }
+        },LinearLayout.LayoutParams(dp(48),dp(48)))
         languageRow.addView(targetColumn)
         languageCard.addView(languageTitle)
         languageCard.addView(languageRow)
         renpyMode = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+            adapter = choiceAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
                 listOf("Ren’Py • Otomatik", "Ren’Py • Bağımsız Türkçe", "Ren’Py • İngilizceyi Türkçeye yönlendir"))
             setSelection(savedPrefs.getInt("renpy_mode", 0).coerceIn(0, 2))
         }
@@ -1418,52 +1449,47 @@ class MainActivity : AppCompatActivity() {
         }
 
         modeTitleText = TextView(this).apply {
-            text = "3. ÇEVİRİ MOTORU / MODELİ"
-            textSize = 12f
+            text = "Çeviri motoru"
+            textSize = 16f
             setTypeface(null, Typeface.BOLD)
             setPadding(0, 0, 0, 8)
         }
 
         modeGroup = RadioGroup(this).apply {
-            orientation = RadioGroup.VERTICAL
+            orientation = RadioGroup.HORIZONTAL
             radioOnline = RadioButton(this@MainActivity).apply {
                 id = 1
-                text = "Çevrimiçi Motor (Google / MyMemory)"
+                text = "Çevrimiçi"
                 isChecked = true
             }
             radioOffline = RadioButton(this@MainActivity).apply {
                 id = 2
-                text = "Çevrimdışı Yerel Model (ONNX)"
+                text = "Cihazda"
             }
-            addView(radioOnline)
-            addView(radioOffline)
+            listOf(radioOnline,radioOffline).forEach {
+                it.buttonDrawable = null
+                it.gravity = Gravity.CENTER
+                it.setPadding(0,0,0,0)
+                it.textSize = 14f
+                addView(it,RadioGroup.LayoutParams(0,dp(48),1f))
+            }
         }
 
         modeCard.addView(modeTitleText)
         modeCard.addView(modeGroup)
 
-        val onlineProviderLabel = TextView(this).apply {
-            text = "Çevrimiçi ücretsiz çeviri motoru"
-            textSize = 11f
-            setPadding(0, 12, 0, 4)
-            setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
-        }
+
         onlineProviderSpinner = Spinner(this)
-        val providerAdapter = ArrayAdapter(
+        val providerAdapter = choiceAdapter(
             this, android.R.layout.simple_spinner_item,
             listOf("Google Translate — ücretsiz", "MyMemory — ücretsiz")
         ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
         onlineProviderSpinner.adapter = providerAdapter
         onlineProviderSpinner.setSelection(savedPrefs.getInt("online_provider_index", 0).coerceIn(0, 1))
 
-        val homeModelLabel = TextView(this).apply {
-            text = "Yüklü çevrimdışı model"
-            textSize = 11f
-            setPadding(0, 12, 0, 4)
-            setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
-        }
+
         homeModelSpinner = Spinner(this)
-        homeModelSpinner.adapter = ArrayAdapter(
+        homeModelSpinner.adapter = choiceAdapter(
             this, android.R.layout.simple_spinner_item, listOf("Model yükleniyor…")
         ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
         homeModelSpinner.isEnabled = false
@@ -1476,12 +1502,11 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
-        modeCard.addView(onlineProviderLabel)
         modeCard.addView(onlineProviderSpinner)
-        modeCard.addView(homeModelLabel)
         modeCard.addView(homeModelSpinner)
+        modeGroup.setOnCheckedChangeListener { _, _ -> styleMode() }
         val translationNote = TextView(this).apply {
-            text = "Argo ve küfür için uygulama tarafında sansür filtresi uygulanmaz. Özel isimler ve oyun değişkenleri korunur; tekrar eden cümleler çeviri hafızasından kullanılır. Sonuç seçilen çeviri servisinin/modelin kalitesine bağlıdır."
+            text = "Özel isimler ve oyun değişkenleri korunur."
             textSize = 11f
             setPadding(0, 12, 0, 0)
             setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
@@ -1490,7 +1515,8 @@ class MainActivity : AppCompatActivity() {
         pageTranslate.addView(modeCard)
 
         btnStart = Button(this).apply {
-            text = "4. ÇEVİR VE APK OLUŞTUR"
+            text = "Çeviriyi başlat"
+            isAllCaps = false
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -1502,7 +1528,7 @@ class MainActivity : AppCompatActivity() {
                 if (!isTranslating) startTranslationProcess()
             }
         }
-        pageTranslate.addView(btnStart)
+        btnStart.isEnabled = selectedApkFile != null
 
         progressCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1558,7 +1584,8 @@ class MainActivity : AppCompatActivity() {
         progressCard.addView(progTopRow)
         progressCard.addView(progressBar)
         progressCard.addView(liveDetailText)
-        pageTranslate.addView(progressCard)
+        progressCard.visibility = View.GONE
+        hero.addView(progressCard,LinearLayout.LayoutParams(-1,-2))
 
         errorSolverCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1600,8 +1627,15 @@ class MainActivity : AppCompatActivity() {
 
         errorSolverCard.addView(errorSolverTitle)
         errorSolverCard.addView(errorSolverBody)
+        errorSolverCard.addView(Button(this).apply {
+            text = "Teknik ayrıntılar"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
+            setOnClickListener { switchTab(4) }
+        })
         errorSolverCard.addView(btnAutoFixRetry)
-        pageTranslate.addView(errorSolverCard)
+        pageTranslate.addView(errorSolverCard,1)
 
         btnInstallApk = Button(this).apply {
             text = "Çevrilen APK'yı Şimdi Kur"
@@ -1617,28 +1651,32 @@ class MainActivity : AppCompatActivity() {
                 lastBuiltApkFile?.let { installSpecificApk(it) }
             }
         }
-        pageTranslate.addView(btnInstallApk)
+        pageTranslate.addView(btnInstallApk,1)
     }
 
     private fun showErrorSolver(code: String, title: String, detail: String) {
         lastErrorCode = code
-        errorSolverTitle.text = "⚠ $title"
-        errorSolverBody.text = detail
+        errorSolverTitle.text = title
+        val reason = detail.lineSequence().firstOrNull { it.contains("SEBEP:") }
+            ?.substringAfter("SEBEP:")?.substringAfter("->")?.trim()
+        errorSolverBody.text = (reason ?: detail.lineSequence().firstOrNull { it.isNotBlank() }.orEmpty()).take(220)
+        btnAutoFixRetry.isAllCaps = false
         btnAutoFixRetry.text = when (code) {
-            "NO_MODEL", "MODEL_ERR" -> "🌐 ÇEVRİMİÇİ MOTORA GEÇ VE TEKRAR DENE"
-            "LOW_SPACE" -> "🧹 GEÇİCİ DOSYALARI TEMİZLE VE TEKRAR DENE"
-            "NET_ERR" -> "🔄 KAYDEDİLEN ÇEVİRİLERİ KORU VE TEKRAR DENE"
-            "SIGN_ERR" -> "🔏 64-BİT V2 İLE YENİDEN İMZALA"
-            "ARCHIVE_ERR", "STORAGE_COPY" -> "📂 APK DOSYASINI YENİDEN SEÇ"
-            "MODEL_IMPORT" -> "🧠 MODEL ZIP DOSYASINI YENİDEN SEÇ"
-            "ENGINE_ERR" -> "ℹ DESTEKLENEN MOTOR BİLGİSİNİ GÖR"
-            "TRANSLATION_ERR" -> "📋 TANI GÜNLÜĞÜNÜ AÇ (OTOMATİK ONARIM YOK)"
-            else -> "🔧 TEMİZ ÇALIŞMA ALANIYLA TEKRAR DENE"
+            "NO_MODEL", "MODEL_ERR" -> "Çevrimiçi çeviriyi dene"
+            "LOW_SPACE" -> "Geçici dosyaları temizle ve dene"
+            "NET_ERR" -> "Kayıtları koru ve yeniden dene"
+            "SIGN_ERR" -> "Tekrar imzala"
+            "ARCHIVE_ERR", "STORAGE_COPY" -> "Başka APK seç"
+            "MODEL_IMPORT" -> "Model dosyası seç"
+            "ENGINE_ERR" -> "Motor desteğini göster"
+            "TRANSLATION_ERR" -> "Günlüğü aç"
+            else -> "Çalışma alanını temizle ve dene"
         }
         if (::diagnosticsSummaryText.isInitialized) {
             diagnosticsSummaryText.text = "$title\n\n$detail"
         }
         errorSolverCard.visibility = View.VISIBLE
+        if (activeTabIndex == 0) pageScroll.post { pageScroll.smoothScrollTo(0,0) }
     }
 
     private fun runAutoFixAndRetry() {
@@ -1684,12 +1722,14 @@ class MainActivity : AppCompatActivity() {
         }
         if (lastErrorCode == "STORAGE_COPY") {
             selectedApkFile = null
+            btnStart.visibility = View.GONE
             btnStart.isEnabled = false
             pickApkLauncher.launch("application/vnd.android.package-archive")
             return
         }
         if (lastErrorCode == "ARCHIVE_ERR") {
             selectedApkFile = null
+            btnStart.visibility = View.GONE
             btnStart.isEnabled = false
             showLoading("APK dosyasını yeniden seçin...")
             pickApkLauncher.launch("application/vnd.android.package-archive")
@@ -2152,6 +2192,7 @@ class MainActivity : AppCompatActivity() {
             val drawable = icon
             if (drawable != null) gameIconView.setImageDrawable(drawable)
             else gameIconView.setImageResource(R.drawable.app_logo)
+            gameIconView.visibility = View.VISIBLE
             gameNameText.text = label
             gameMetaText.text = meta
         }
@@ -2201,7 +2242,7 @@ class MainActivity : AppCompatActivity() {
         }?.sortedByDescending { it.lastModified() } ?: emptyList()
 
         if (::navBtnReadyApks.isInitialized) {
-            navBtnReadyApks.text = if (apks.isNotEmpty()) "Hazır (${apks.size})" else "Hazır APK"
+            navBtnReadyApks.contentDescription = "Hazır APK sayısı " + apks.size
         }
 
         if (apks.isEmpty()) {
@@ -2210,8 +2251,8 @@ class MainActivity : AppCompatActivity() {
                 textSize = 12f
                 setPadding(24, 24, 24, 24)
                 background = makeRoundedCard(
-                    if (isDarkMode) "#1C1E24" else "#FFFFFF",
-                    if (isDarkMode) "#2E323B" else "#DCD3C6",
+                    if (isDarkMode) "#1D1D25" else "#FFFFFF",
+                    if (isDarkMode) "#2E323B" else "#DFDFEB",
                     20f
                 )
                 setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
@@ -2244,8 +2285,8 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(20, 18, 16, 18)
                 background = makeRoundedCard(
-                    if (isDarkMode) "#1C1E24" else "#FFFFFF",
-                    if (index == 0) "#2F9E44" else (if (isDarkMode) "#2E323B" else "#DCD3C6"),
+                    if (isDarkMode) "#1D1D25" else "#FFFFFF",
+                    if (index == 0) "#2F9E44" else (if (isDarkMode) "#2E323B" else "#DFDFEB"),
                     20f
                 )
                 layoutParams = LinearLayout.LayoutParams(
@@ -2349,17 +2390,18 @@ class MainActivity : AppCompatActivity() {
                 textSize = 12f
                 setPadding(24, 24, 24, 24)
                 background = makeRoundedCard(
-                    if (isDarkMode) "#1C1E24" else "#FFFFFF",
-                    if (isDarkMode) "#2E323B" else "#DCD3C6",
+                    if (isDarkMode) "#1D1D25" else "#FFFFFF",
+                    if (isDarkMode) "#2E323B" else "#DFDFEB",
                     20f
                 )
                 setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
             }
             modelsListContainer.addView(emptyCard)
-            radioOffline.text = "Çevrimdışı Yerel Model (Model Yok)"
+            radioOffline.text = "Model yok"
+            radioOnline.isChecked = true
             radioOffline.isEnabled = false
             if (::homeModelSpinner.isInitialized) {
-                homeModelSpinner.adapter = ArrayAdapter(
+                homeModelSpinner.adapter = choiceAdapter(
                     this, android.R.layout.simple_spinner_item,
                     listOf("Model yok — Modeller sekmesinden ekleyin")
                 ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
@@ -2374,11 +2416,11 @@ class MainActivity : AppCompatActivity() {
         if (selectedOfflineModelName == null || models.none { it.name == selectedOfflineModelName }) {
             selectedOfflineModelName = models.first().name
         }
-        radioOffline.text = "Çevrimdışı Yerel Model (Aktif: $selectedOfflineModelName)"
+        radioOffline.text = "Cihazda"
         radioOffline.isEnabled = true
         if (::homeModelSpinner.isInitialized) {
             val modelNames = models.map { it.name }
-            homeModelSpinner.adapter = ArrayAdapter(
+            homeModelSpinner.adapter = choiceAdapter(
                 this, android.R.layout.simple_spinner_item, modelNames
             ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
             homeModelSpinner.isEnabled = true
@@ -2394,8 +2436,8 @@ class MainActivity : AppCompatActivity() {
                 gravity = Gravity.CENTER_VERTICAL
                 setPadding(22, 18, 18, 18)
                 background = makeRoundedCard(
-                    if (isSelected) (if (isDarkMode) "#2A1719" else "#FDECEC") else (if (isDarkMode) "#1C1E24" else "#FFFFFF"),
-                    if (isSelected) "#E05252" else (if (isDarkMode) "#2E323B" else "#DCD3C6"),
+                    if (isSelected) (if (isDarkMode) "#2A1719" else "#FDECEC") else (if (isDarkMode) "#1D1D25" else "#FFFFFF"),
+                    if (isSelected) "#E05252" else (if (isDarkMode) "#2E323B" else "#DFDFEB"),
                     20f
                 )
                 layoutParams = LinearLayout.LayoutParams(
@@ -2488,7 +2530,34 @@ class MainActivity : AppCompatActivity() {
         return if (hasDictionary) "Sözlük eşlemesi; yapay zekâ modeli değil" else null
     }
 
-        private fun makeRoundedCard(fillHex: String, strokeHex: String, radiusDp: Float = 22f): GradientDrawable {
+    private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
+
+    private fun styleMode() {
+        val offline = modeGroup.checkedRadioButtonId == 2
+        onlineProviderSpinner.visibility = if (offline) View.GONE else View.VISIBLE
+        homeModelSpinner.visibility = if (offline) View.VISIBLE else View.GONE
+        val base = if (isDarkMode) "#101016" else "#ECECF6"
+        modeGroup.background = makeRoundedCard(base,base,dp(22).toFloat())
+        listOf(radioOnline,radioOffline).forEach {
+            it.background = if (it.isChecked) makeRoundedCard("#6351D5","#6351D5",dp(22).toFloat()) else null
+            it.setTextColor(if (it.isChecked) Color.WHITE else Color.parseColor(if (isDarkMode) "#BFBED1" else "#514F63"))
+        }
+    }
+
+    private fun choiceAdapter(context: Context, layout: Int, items: List<String>) =
+        object : ArrayAdapter<String>(context,layout,items) {
+            override fun getView(position: Int, convertView: View?, parent: android.view.ViewGroup): View {
+                return (super.getView(position,convertView,parent) as TextView).apply {
+                    setTextColor(if (isDarkMode) Color.WHITE else Color.parseColor("#252334"))
+                    textSize = 14f
+                    setPadding(0,0,0,0)
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }
+            }
+        }
+
+    private fun makeRoundedCard(fillHex: String, strokeHex: String, radiusDp: Float = 22f): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = radiusDp
@@ -2498,58 +2567,75 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyTheme() {
-        val redAccent = Color.parseColor("#B72424")
-        progressBar.progressTintList = ColorStateList.valueOf(redAccent)
-        btnStart.background = makeRoundedCard("#B72424", "#8E1919", 22f)
-        btnInstallApk.background = makeRoundedCard("#1E7E34", "#155724", 22f)
+        val accent = "#6652D9"
+        btnStart.background = android.graphics.drawable.StateListDrawable().apply {
+            addState(intArrayOf(-android.R.attr.state_enabled),makeRoundedCard("#575569","#575569",dp(26).toFloat()))
+            addState(intArrayOf(android.R.attr.state_pressed),makeRoundedCard("#4331B6","#4331B6",dp(26).toFloat()))
+            addState(intArrayOf(),makeRoundedCard(accent,accent,dp(26).toFloat()))
+        }
+        btnStart.minimumHeight = dp(52)
+        btnInstallApk.background = makeRoundedCard("#167055","#167055",dp(20).toFloat())
+        shizukuSwitch.trackTintList = ColorStateList(arrayOf(intArrayOf(android.R.attr.state_checked),intArrayOf()),
+            intArrayOf(Color.parseColor("#917EFA"),Color.parseColor("#888897")))
+        shizukuSwitch.thumbTintList = ColorStateList.valueOf(Color.WHITE)
 
-        val cardBg = if (isDarkMode) "#1C1E24" else "#FFFFFF"
-        val cardBorder = if (isDarkMode) "#2E323B" else "#DCD3C6"
+        val cardBg = if (isDarkMode) "#1D1D25" else "#FFFFFF"
+        val cardBorder = if (isDarkMode) "#2E323B" else "#DFDFEB"
         val titleCol = Color.parseColor(if (isDarkMode) "#F8F9FA" else "#1F1B18")
         val subCol = Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B")
 
-        window.statusBarColor = Color.parseColor(if (isDarkMode) "#121316" else "#F5F1EB")
-        rootContainer.setBackgroundColor(Color.parseColor(if (isDarkMode) "#121316" else "#F5F1EB"))
-        bottomNavBar.setBackgroundColor(Color.parseColor(if (isDarkMode) "#181A20" else "#EAE3D9"))
+        window.statusBarColor = Color.parseColor(if (isDarkMode) "#101014" else "#F5F5FA")
+        rootContainer.setBackgroundColor(Color.parseColor(if (isDarkMode) "#101014" else "#F5F5FA"))
+        bottomNavBar.setBackgroundColor(Color.parseColor(if (isDarkMode) "#19191F" else "#E9E9F3"))
 
-        themeToggleBtn.text = if (isDarkMode) "☀ Gündüz" else "🌙 Gece"
-        themeToggleBtn.setTextColor(titleCol)
-        themeToggleBtn.background = makeRoundedCard(if (isDarkMode) "#22252B" else "#EAE3D9", cardBorder, 32f)
-
-        headerCard.background = makeRoundedCard(if (isDarkMode) "#1C1E24" else "#EFE9E0", cardBorder, 24f)
+        headerCard.background = null
         titleText.setTextColor(titleCol)
         subtitleText.setTextColor(subCol)
-
-        gameInfoCard.background = makeRoundedCard(cardBg, cardBorder, 22f)
-        gameNameText.setTextColor(titleCol)
-        gameMetaText.setTextColor(subCol)
-
-        btnSelectApk.setTextColor(titleCol)
-        btnSelectApk.background = makeRoundedCard(if (isDarkMode) "#222630" else "#FFFFFF", cardBorder, 20f)
-
-        languageCard.background = makeRoundedCard(cardBg, cardBorder, 22f)
-        modeCard.background = makeRoundedCard(cardBg, cardBorder, 22f)
-        modeTitleText.setTextColor(subCol)
-        radioOnline.setTextColor(titleCol)
-        radioOffline.setTextColor(titleCol)
-        radioOnline.buttonTintList = ColorStateList.valueOf(Color.parseColor("#E05252"))
-        radioOffline.buttonTintList = ColorStateList.valueOf(Color.parseColor("#E05252"))
-
-        progressCard.background = makeRoundedCard(cardBg, cardBorder, 22f)
-        statusText.setTextColor(titleCol)
-        progressPercentText.setTextColor(Color.parseColor("#E05252"))
-        liveDetailText.setTextColor(subCol)
-        liveDetailText.background = makeRoundedCard(
-            if (isDarkMode) "#14161B" else "#F3EFEA",
-            cardBorder,
-            14f
-        )
+        gameNameText.setTextColor(Color.WHITE)
+        gameMetaText.setTextColor(Color.parseColor("#E2DEFF"))
+        btnSelectApk.setTextColor(Color.parseColor("#352978"))
+        btnSelectApk.background = makeRoundedCard("#FFFFFF","#FFFFFF",dp(20).toFloat())
+        listOf(languageCard,modeCard).forEach {
+            it.background = makeRoundedCard(cardBg,cardBorder,dp(20).toFloat())
+            it.setPadding(dp(16),dp(14),dp(16),dp(6))
+            (it.layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(12)
+        }
+        fun tintLabels(group: LinearLayout) {
+            for (i in 0 until group.childCount) {
+                when (val child = group.getChildAt(i)) {
+                    is Spinner -> {
+                        child.minimumHeight = dp(48)
+                        child.backgroundTintList = ColorStateList.valueOf(subCol)
+                        (child.adapter as? ArrayAdapter<*>)?.notifyDataSetChanged()
+                    }
+                    is Button -> {
+                        child.setTextColor(titleCol)
+                        child.background = null
+                    }
+                    is TextView -> child.setTextColor(if (child.textSize >= 15 * resources.displayMetrics.scaledDensity) titleCol else subCol)
+                    is RadioGroup -> Unit
+                    is LinearLayout -> tintLabels(child)
+                }
+            }
+        }
+        tintLabels(languageCard)
+        tintLabels(modeCard)
+        styleMode()
+        progressCard.setPadding(0,dp(8),0,0)
+        statusText.setTextColor(Color.WHITE)
+        progressPercentText.setTextColor(Color.WHITE)
+        progressPercentText.textSize = 30f
+        progressBar.progressTintList = ColorStateList.valueOf(Color.WHITE)
+        progressBar.progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#50FFFFFF"))
+        liveDetailText.setTextColor(Color.WHITE)
+        liveDetailText.background = null
+        liveDetailText.setPadding(0,0,0,0)
 
         modelsHeaderCard.background = makeRoundedCard(cardBg, cardBorder, 22f)
         (modelsHeaderCard.getChildAt(0) as? TextView)?.setTextColor(titleCol)
         modelsDescText.setTextColor(subCol)
         btnImportModel.setTextColor(titleCol)
-        btnImportModel.background = makeRoundedCard(if (isDarkMode) "#222630" else "#F5F1EB", cardBorder, 18f)
+        btnImportModel.background = makeRoundedCard(if (isDarkMode) "#222630" else "#F5F5FA", cardBorder, 18f)
         btnTestModel.setTextColor(Color.WHITE)
         btnTestModel.background = makeRoundedCard("#1F6F4A", "#18583B", 18f)
 
@@ -2565,7 +2651,7 @@ class MainActivity : AppCompatActivity() {
         storageCardTitle.setTextColor(titleCol)
         storageCardDesc.setTextColor(subCol)
         btnGrantStorage.setTextColor(titleCol)
-        btnGrantStorage.background = makeRoundedCard(if (isDarkMode) "#252830" else "#EAE3D9", cardBorder, 16f)
+        btnGrantStorage.background = makeRoundedCard(if (isDarkMode) "#252830" else "#E9E9F3", cardBorder, 16f)
 
         if (::diagnosticsSummaryText.isInitialized) diagnosticsSummaryText.setTextColor(subCol)
         if (::diagnosticsLogView.isInitialized) {
@@ -2580,20 +2666,45 @@ class MainActivity : AppCompatActivity() {
             librarySearchInput.background = makeRoundedCard(cardBg, cardBorder, 14f)
         }
         val navButtons = listOf(navBtnTranslate, navBtnModels, navBtnReadyApks, navBtnSystem, navBtnDiagnostics, navBtnLibrary)
-        navButtons.forEachIndexed { idx, btn ->
-            val active = idx == activeTabIndex
-            btn.setTextColor(if (active) Color.WHITE else subCol)
-            btn.background = makeRoundedCard(
-                if (active) "#B72424" else (if (isDarkMode) "#22252B" else "#DFD6C9"),
-                if (active) "#E05252" else cardBorder,
-                18f
-            )
+        val names = listOf("Çeviri","Modeller","APK’lar","Sistem","Günlük","Kütüphane")
+        subtitleText.text = names[activeTabIndex]
+        bottomNavBar.setPadding(dp(6),dp(6),dp(6),dp(8))
+        val icons = listOf(
+            "M3 5H15 M9 3V5 M13 5Q12 13 4 17 M6 8L12 14 M13 21L17 11L21 21 M15 17H19",
+            "M3 7L12 2L21 7L12 12Z M3 12L12 17L21 12 M3 17L12 22L21 17",
+            "M3 7L12 2L21 7V17L12 22L3 17Z M3 7L12 12L21 7 M12 12V22",
+            "M3 7H8 M12 7H21 M3 17H13 M17 17H21 M8 7a2 2 0 1 0 4 0a2 2 0 1 0 -4 0 M13 17a2 2 0 1 0 4 0a2 2 0 1 0 -4 0",
+            "M2 12H7L10 4L14 20L17 12H22",
+            "M4 4V20 M9 4V20 M14 5L20 20",
+            if (isDarkMode) "M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0 M12 2V4 M12 20V22 M2 12H4 M20 12H22 M5 5L6 6 M18 18L19 19 M5 19L6 18 M18 6L19 5"
+            else "M20 15A9 9 0 0 1 9 3A9 9 0 1 0 20 15Z"
+        )
+        (navButtons + themeToggleBtn).forEachIndexed { index, button ->
+            val active = index == activeTabIndex
+            val top = index == 3 || index == 4 || index == 6
+            val ink = if (active) Color.WHITE else if (top) titleCol else subCol
+            button.background = if (active) makeRoundedCard(accent,accent,dp(22).toFloat()) else null
+            button.isSelected = active
+            button.setTextColor(ink)
+            button.text = if (top) "" else names[index]
+            button.contentDescription = names.getOrNull(index) ?: if (isDarkMode) "Açık tema" else "Koyu tema"
+            button.textSize = 11f
+            button.setPadding(0,if(top) dp(13) else dp(6),0,if(top) dp(13) else dp(6))
+            button.compoundDrawablePadding = if (top) 0 else dp(3)
+            button.setCompoundDrawables(null, StudioIcon(icons[index],ink,dp(22)),null,null)
+            if (!top) button.layoutParams = LinearLayout.LayoutParams(0,-2,1f).apply {
+                setMargins(dp(2),0,dp(2),0)
+            }
         }
 
         updateStorageStatusUI()
         if (activeTabIndex == 1) refreshInstalledModelsList()
         if (activeTabIndex == 2) refreshReadyApksList()
-        if (activeTabIndex == 5 && ::libraryEntriesContainer.isInitialized) refreshLibraryEntries()
+        if (activeTabIndex == 5 && ::libraryEntriesContainer.isInitialized) when {
+            showTechnicalView -> refreshTechnicalSources()
+            showGlossaryView -> refreshGlossaryEntries()
+            else -> refreshLibraryEntries()
+        }
     }
 
     private fun appendLog(message: String) {
@@ -2633,6 +2744,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateProgress(percent: Int, text: String, detail: String = "") {
         runOnUiThread {
+            progressCard.visibility = View.VISIBLE
             if (isTranslating && percent in 0..99 && percent < lastProgressPercent) {
                 // Some engines report a new file's local counter. Show an honest spinner
                 // instead of making the overall progress bar jump backwards or lie.
@@ -2658,7 +2770,7 @@ class MainActivity : AppCompatActivity() {
     private fun startTranslationProcess() {
         val inputApk = selectedApkFile
         if (inputApk == null || !inputApk.exists()) {
-            appendLog("[UYARI] Önce '1. Oyun APK Dosyası Seç' butonundan bir oyun seçin.")
+            appendLog("[UYARI] Önce 'APK seç' butonundan bir oyun seçin.")
             Toast.makeText(this, "Önce bir APK dosyası seçmelisiniz!", Toast.LENGTH_SHORT).show()
             return
         }
@@ -2711,6 +2823,7 @@ class MainActivity : AppCompatActivity() {
         progressBar.isIndeterminate = false
         rootContainer.keepScreenOn = true
         btnStart.isEnabled = false
+        pageScroll.smoothScrollTo(0,0)
         errorSolverCard.visibility = View.GONE
         btnInstallApk.visibility = View.GONE
         updateProgress(1, "Çeviri motoru hazırlanıyor...", "Ne Yapılıyor: $sourceCode → $targetCode çeviri hattı hazırlanıyor; ${mode.uppercase()} motoru ve çalışma alanı kontrol ediliyor.")
@@ -2761,7 +2874,10 @@ class MainActivity : AppCompatActivity() {
                     isTranslating = false
                     rootContainer.keepScreenOn = false
                     btnStart.isEnabled = true
-                    updateProgress(100, "Tamamlandı! Hazır APK'lar sekmesine eklendi.", "Ne Yapılıyor: ${finalSignedApk.name} imzalandı ve kuruluma hazır.")
+                    val skipped = summary.substringAfter("Sınır nedeniyle korunan: ", "0").takeWhile { it.isDigit() }.toIntOrNull() ?: 0
+                    updateProgress(100, if (skipped > 0) "Kısmi çeviri" else "APK hazır",
+                        if (skipped > 0) "Model sınırı nedeniyle orijinal dilde kalan satır sayısı: " + skipped else finalSignedApk.name)
+                    pageScroll.smoothScrollTo(0,0)
                     btnInstallApk.visibility = View.VISIBLE
                     refreshReadyApksList()
                     appendLog("[BAŞARILI] Çevrilmiş APK oluşturuldu!\nKayıt Yolu: ${finalSignedApk.absolutePath}")
@@ -2788,7 +2904,7 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         "İşlem durdu — hata ayrıntıları hazır"
                     }
-                    updateProgress(0, progressTitle, rawErr)
+                    updateProgress(0, "İşlem durdu", "Ayrıntılar için hata kartını aç.")
                     showErrorSolver(code, "Çeviri İşlemi Durduruldu", rawErr)
                     appendLog("[HATA] $rawErr")
                 }

@@ -74,7 +74,8 @@ public final class OnnxGreedy {
                         }
                     }
                 }
-                throw new IllegalStateException("Model çıktı sınırına ulaştı");
+                // Empty means retry this sentence in smaller pieces. Never return partial tokens.
+                return new long[0];
             }
         }
     }
