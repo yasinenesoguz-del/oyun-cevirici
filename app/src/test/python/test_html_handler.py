@@ -34,8 +34,10 @@ class HtmlEngineTests(unittest.TestCase):
                 f.write("<p>Do not translate vendor files.</p>")
 
             translated_batches = []
-            def translator(lines):
+            source_paths = []
+            def translator(lines, source_file=""):
                 translated_batches.extend(lines)
+                source_paths.append(source_file)
                 return ["TR:" + line for line in lines]
 
             captured = {}
@@ -52,6 +54,7 @@ class HtmlEngineTests(unittest.TestCase):
             self.assertEqual(captured["json_files"], 1)
             self.assertEqual(captured["ks_files"], 1)
             self.assertEqual(captured["files_scanned"], 3)
+            self.assertCountEqual(source_paths, ["index.html", "data.json", "scene.ks"])
 
 
 if __name__ == "__main__":
