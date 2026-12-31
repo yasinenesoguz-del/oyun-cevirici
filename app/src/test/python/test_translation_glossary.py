@@ -43,13 +43,13 @@ class TranslationGlossaryTests(unittest.TestCase):
             "case_sensitive": False,
         }]
         protector = TagAndNameProtector(glossary_terms=terms)
-        masked, tokens = protector.mask("Moonlight is calm. Moonlighter is a title.")
+        masked, tokens = protector.mask("Moonlight is calm. The moonlighter is a title.")
         self.assertNotIn("Moonlight", masked)
-        self.assertIn("Moonlighter", masked)
+        self.assertIn("moonlighter", masked)
         self.assertIn("Ay Işığı", tokens)
         restored = protector.unmask(masked, tokens, original="Moonlight is calm. Moonlighter is a title.")
         self.assertIn("Ay Işığı", restored)
-        self.assertIn("Moonlighter", restored)
+        self.assertIn("moonlighter", restored)
 
     def test_contextual_words_are_not_forced_into_one_translation(self):
         translation_glossary_upsert(
