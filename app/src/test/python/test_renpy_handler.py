@@ -1,0 +1,68 @@
+import os
+import pickle
+import struct
+import tempfile
+import unittest
+import zlib
+
+import renpy_handler
+
+
+class RenPyFilterTests(unittest.TestCase):
+    def test_dialogue_filter_keeps_natural_text(self):
+        self.assertTrue(renpy_handler._is_clean_dialogue("I cannot believe this happened."))
+        self.assertTrue(renpy_handler._is_clean_dialogue("Please, wait for me!"))
+
+    def test_dialogue_filter_rejects_code_and_symbols(self):
+        for value in (
+            "player_health", "renpy.store.player", "def start_game():",
+            "config.language = 'english'", "assets/images/bg.png", "12345",
+        ):
+            with self.subTest(value=value):
+                self.assertFalse(renpy_handler._is_clean_dialogue(value))
+
+    def test_internal_paths_are_skipped(self):
+        for value in (
+            "common/00action_file.rpy", "renpy/display/core.rpy",
+            "_compiled/script.rpyc", "x-common/00style.rpy",
+        ):
+            with self.subTest(value=value):
+                self.assertTrue(renpy_handler._should_skip_rpy_path(value))
+        self.assertFalse(renpy_handler._should_skip_rpy_path("game/chapter1.rpy"))
+
+    def test_archive_path_traversal_is_rejected(self):
+        self.assertIsNone(renpy_handler._safe_archive_member("../../outside.rpy"))
+        self.assertIsNone(renpy_handler._safe_archive_member("/absolute/script.rpy"))
+        self.assertEqual(
+            renpy_handler._safe_archive_member("game/chapter1.rpy"),
+            "game/chapter1.rpy",
+        )
+
+    def test_rpyc_uses_pickle_opcode_boundaries(self):
+        payload = pickle.dumps(
+            ["I cannot believe this happened.", "player_health", "Please wait."],
+            protocol=4,
+        )
+        compressed = zlib.compress(payload)
+        start = 22
+        header = (
+            b"RENPY RPC2"
+            + struct.pack("<III", 1, start, len(compressed))
+            + struct.pack("<III", 0, 0, 0)
+        )
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".rpyc") as handle:
+            handle.write(header + compressed)
+            path = handle.name
+        try:
+            stats = {}
+            values = renpy_handler._extract_strings_from_rpyc(path, stats)
+            self.assertIn("I cannot believe this happened.", values)
+            self.assertIn("Please wait.", values)
+            self.assertNotIn("player_health", values)
+            self.assertGreater(stats["rpyc_opcodes"], 0)
+        finally:
+            os.unlink(path)
+
+
+if __name__ == "__main__":
+    unittest.main()
