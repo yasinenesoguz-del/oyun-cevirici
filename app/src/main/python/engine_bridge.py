@@ -319,16 +319,24 @@ def translation_library_list_json(db_path, query="", status_filter="all", limit=
         rows = db.conn.execute(
             "SELECT src_hash, src, dst, scope, status, origin, updated_at FROM translations WHERE "
             + visible + (" AND " + " AND ".join(where) if where else "")
-            + " ORDER BY updated_at DESC, src COLLATE NOCASE LIMIT ?",
-            args + [limit]
+            + " ORDER BY updated_at DESC, src COLLATE NOCASE",
+            args
         ).fetchall()
+        # Hide historical technical/resource strings without deleting user data.
+        rows = [row for row in rows
+                if is_library_player_text(row[1] or "")
+                and is_library_player_text(row[2] or "")
+                and (row[1] or "").strip().casefold() != (row[2] or "").strip().casefold()]
         payload = {
-            "total": total, "approved": approved, "machine": machine, "legacy": legacy,
+            "total": len(rows),
+            "approved": sum(1 for row in rows if row[4] == "approved"),
+            "machine": sum(1 for row in rows if row[4] == "machine"),
+            "legacy": sum(1 for row in rows if row[4] == "legacy"),
             "entries": [
                 {"hash": row[0], "source": row[1] or "", "translation": row[2] or "",
                  "scope": row[3] or "", "status": row[4] or "legacy",
                  "origin": row[5] or "legacy", "updated_at": int(row[6] or 0)}
-                for row in rows
+                for row in rows[:limit]
             ]
         }
         return json.dumps(payload, ensure_ascii=False)
