@@ -136,6 +136,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var navBtnDiagnostics: Button
     private lateinit var navBtnLibrary: Button
     private var libraryLoadToken: Int = 0
+    private var showGlossaryView: Boolean = false
     private lateinit var diagnosticsSummaryText: TextView
     private lateinit var diagnosticsLogView: TextView
     private lateinit var diagnosticsLogScrollView: ScrollView
@@ -496,6 +497,36 @@ class MainActivity : AppCompatActivity() {
         header.addView(title)
         header.addView(description)
         header.addView(libraryStatsText)
+        val libraryModes = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 12, 0, 0)
+        }
+        val sentencesButton = Button(this).apply {
+            text = "Cümleler"
+            isAllCaps = false
+            setOnClickListener {
+                showGlossaryView = false
+                refreshLibraryEntries()
+            }
+        }
+        val glossaryButton = Button(this).apply {
+            text = "Terimler"
+            isAllCaps = false
+            setOnClickListener {
+                showGlossaryView = true
+                refreshGlossaryEntries()
+            }
+        }
+        val addTermButton = Button(this).apply {
+            text = "+ Terim"
+            isAllCaps = false
+            setOnClickListener { showGlossaryEditDialog(null) }
+        }
+        libraryModes.addView(sentencesButton, LinearLayout.LayoutParams(0, 88, 1f))
+        libraryModes.addView(glossaryButton, LinearLayout.LayoutParams(0, 88, 1f))
+        libraryModes.addView(addTermButton, LinearLayout.LayoutParams(0, 88, 1f))
+        header.addView(libraryModes)
         pageLibrary.addView(header)
 
         val searchRow = LinearLayout(this).apply {
@@ -516,7 +547,9 @@ class MainActivity : AppCompatActivity() {
             text = "Ara"
             textSize = 11f
             isAllCaps = false
-            setOnClickListener { refreshLibraryEntries() }
+            setOnClickListener {
+                if (showGlossaryView) refreshGlossaryEntries() else refreshLibraryEntries()
+            }
         }
         searchRow.addView(librarySearchInput)
         searchRow.addView(searchButton)
@@ -533,7 +566,9 @@ class MainActivity : AppCompatActivity() {
             onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
                 override fun onNothingSelected(parent: AdapterView<*>?) {}
                 override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                    if (::libraryEntriesContainer.isInitialized) refreshLibraryEntries()
+                    if (::libraryEntriesContainer.isInitialized) {
+                        if (showGlossaryView) refreshGlossaryEntries() else refreshLibraryEntries()
+                    }
                 }
             }
         }
@@ -591,6 +626,237 @@ class MainActivity : AppCompatActivity() {
                     if (token == libraryLoadToken) {
                         libraryStatsText.text = "Kütüphane okunamadı: ${e.message ?: "bilinmeyen hata"}"
                     }
+                }
+            }
+        }
+    }
+
+
+    private fun refreshGlossaryEntries() {
+        if (!::libraryEntriesContainer.isInitialized) return
+        val token = ++libraryLoadToken
+        val query = if (::librarySearchInput.isInitialized) librarySearchInput.text.toString() else ""
+        val filter = when (if (::libraryFilterSpinner.isInitialized) libraryFilterSpinner.selectedItemPosition else 0) {
+            1 -> "approved"
+            2 -> "machine"
+            else -> "all"
+        }
+        libraryStatsText.text = "Terim sözlüğü okunuyor..."
+        thread {
+            try {
+                val bridge = Python.getInstance().getModule("engine_bridge")
+                val jsonText = bridge.callAttr(
+                    "translation_glossary_list_json", libraryDatabasePath(), query, filter, "all", 250
+                ).toString()
+                runOnUiThread {
+                    if (token != libraryLoadToken || isFinishing) return@runOnUiThread
+                    val root = org.json.JSONObject(jsonText)
+                    libraryStatsText.text = "Terim: ${root.optInt("total")}  •  Onaylı: ${root.optInt("approved")}"
+                    libraryEntriesContainer.removeAllViews()
+                    val entries = root.optJSONArray("entries") ?: JSONArray()
+                    if (entries.length() == 0) {
+                        libraryEntriesContainer.addView(TextView(this).apply {
+                            text = "Henüz terim yok. + Terim ile karakter adı veya oyun terimi ekleyebilirsin."
+                            textSize = 13f
+                            setPadding(18, 24, 18, 24)
+                        })
+                    } else {
+                        for (i in 0 until entries.length()) addGlossaryEntryCard(entries.getJSONObject(i))
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    if (token == libraryLoadToken) libraryStatsText.text = "Sözlük okunamadı: ${e.message}"
+                }
+            }
+        }
+    }
+
+    private fun addGlossaryEntryCard(item: org.json.JSONObject) {
+        val id = item.optInt("id")
+        val source = item.optString("source")
+        val translation = item.optString("translation")
+        val category = item.optString("category", "contextual")
+        val status = item.optString("status", "machine")
+        val categoryLabel = when (category) {
+            "name" -> "Karakter / özel ad"
+            "fixed" -> "Sabit oyun terimi"
+            else -> "Bağlama bağlı öneri"
+        }
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(18, 16, 18, 14)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, 12) }
+            background = makeRoundedCard(
+                if (isDarkMode) "#1C1E24" else "#FFFFFF",
+                if (isDarkMode) "#2E323B" else "#DCD3C6", 18f
+            )
+        }
+        card.addView(TextView(this).apply {
+            text = "${categoryLabel.uppercase(Locale.getDefault())} • ${if (status == "approved") "ONAYLI" else "ONAY BEKLİYOR"}"
+            textSize = 10f
+            setTypeface(null, Typeface.BOLD)
+        })
+        card.addView(TextView(this).apply {
+            text = "$source  →  $translation"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 8, 0, 6)
+            setTextIsSelectable(true)
+        })
+        val context = item.optString("context")
+        if (context.isNotBlank()) card.addView(TextView(this).apply {
+            text = "Bağlam: $context"
+            textSize = 11f
+        })
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val edit = Button(this).apply {
+            text = "Düzenle"
+            isAllCaps = false
+            setOnClickListener { showGlossaryEditDialog(item) }
+        }
+        val approve = Button(this).apply {
+            text = if (status == "approved") "Onaylı" else "Onayla"
+            isAllCaps = false
+            isEnabled = status != "approved"
+            setOnClickListener {
+                saveGlossaryTerm(
+                    source, translation, item.optString("source_lang", "en"),
+                    item.optString("target_lang", "tr"), item.optString("scope", "global"),
+                    category, item.optBoolean("case_sensitive"), true, context
+                )
+            }
+        }
+        val delete = Button(this).apply {
+            text = "Sil"
+            isAllCaps = false
+            setOnClickListener {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Terimi sil")
+                    .setMessage("`$source` sözlükten silinsin mi?")
+                    .setNegativeButton("Vazgeç", null)
+                    .setPositiveButton("Sil") { _, _ -> deleteGlossaryTerm(id) }
+                    .show()
+            }
+        }
+        actions.addView(edit, LinearLayout.LayoutParams(0, 84, 1f))
+        actions.addView(approve, LinearLayout.LayoutParams(0, 84, 1f))
+        actions.addView(delete, LinearLayout.LayoutParams(0, 84, 1f))
+        card.addView(actions)
+        libraryEntriesContainer.addView(card)
+    }
+
+    private fun showGlossaryEditDialog(existing: org.json.JSONObject?) {
+        val source = EditText(this).apply {
+            hint = "Kaynak terim (ör. Moonlight)"
+            setText(existing?.optString("source") ?: "")
+            textSize = 14f
+        }
+        val target = EditText(this).apply {
+            hint = "Türkçe karşılığı (ör. Ay Işığı)"
+            setText(existing?.optString("translation") ?: "")
+            textSize = 14f
+        }
+        val context = EditText(this).apply {
+            hint = "Bağlam notu (isteğe bağlı)"
+            setText(existing?.optString("context") ?: "")
+            textSize = 13f
+        }
+        val category = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity, android.R.layout.simple_spinner_item,
+                listOf("Bağlama bağlı öneri", "Karakter / özel ad", "Sabit oyun terimi")
+            ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            setSelection(when (existing?.optString("category")) {
+                "name" -> 1
+                "fixed" -> 2
+                else -> 0
+            })
+        }
+        val scope = Spinner(this).apply {
+            adapter = ArrayAdapter(
+                this@MainActivity, android.R.layout.simple_spinner_item,
+                listOf("Genel kütüphane", "Bu oyun")
+            ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            setSelection(if (existing?.optString("scope") == "game") 1 else 0)
+        }
+        val caseSensitive = CheckBox(this).apply {
+            text = "Büyük/küçük harfe duyarlı"
+            isChecked = existing?.optBoolean("case_sensitive") ?: false
+        }
+        val approved = CheckBox(this).apply {
+            text = "Onayla (karakter adı / sabit terimse kullanılır)"
+            isChecked = existing?.optString("status") == "approved"
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(28, 12, 28, 4)
+            addView(source)
+            addView(target)
+            addView(context)
+            addView(category)
+            addView(scope)
+            addView(caseSensitive)
+            addView(approved)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(if (existing == null) "Sözlüğe terim ekle" else "Terimi düzenle")
+            .setView(ScrollView(this).apply { addView(content) })
+            .setNegativeButton("İptal", null)
+            .setPositiveButton("Kaydet") { _, _ ->
+                val categoryValue = when (category.selectedItemPosition) {
+                    1 -> "name"
+                    2 -> "fixed"
+                    else -> "contextual"
+                }
+                saveGlossaryTerm(
+                    source.text.toString(), target.text.toString(), "en", "tr",
+                    if (scope.selectedItemPosition == 1) "game" else "global",
+                    categoryValue, caseSensitive.isChecked, approved.isChecked,
+                    context.text.toString()
+                )
+            }
+            .show()
+    }
+
+    private fun saveGlossaryTerm(
+        source: String, target: String, sourceLang: String, targetLang: String,
+        scope: String, category: String, caseSensitive: Boolean, approved: Boolean, context: String
+    ) {
+        thread {
+            try {
+                val bridge = Python.getInstance().getModule("engine_bridge")
+                bridge.callAttr(
+                    "translation_glossary_upsert", libraryDatabasePath(), source, target,
+                    sourceLang, targetLang, scope, category, caseSensitive, approved, context
+                )
+                runOnUiThread {
+                    Toast.makeText(this, "Terim kaydedildi.", Toast.LENGTH_SHORT).show()
+                    showGlossaryView = true
+                    refreshGlossaryEntries()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Terim kaydedilemedi: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun deleteGlossaryTerm(id: Int) {
+        thread {
+            try {
+                Python.getInstance().getModule("engine_bridge")
+                    .callAttr("translation_glossary_delete", libraryDatabasePath(), id)
+                runOnUiThread {
+                    Toast.makeText(this, "Terim silindi.", Toast.LENGTH_SHORT).show()
+                    refreshGlossaryEntries()
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Silinemedi: ${e.message}", Toast.LENGTH_LONG).show()
                 }
             }
         }
