@@ -828,6 +828,74 @@ def _find_engine_root(work_dir, candidates, extensions):
     return None
 
 
+def _safe_extract_apk(apk_path, work_dir, log_cb=None):
+    """Extract an APK only after validating every ZIP path and entry."""
+    root = os.path.realpath(work_dir)
+    os.makedirs(root, exist_ok=True)
+    seen = set()
+    total_size = 0
+    max_total_size = 8 * 1024 * 1024 * 1024
+    max_file_size = 2 * 1024 * 1024 * 1024
+
+    with zipfile.ZipFile(apk_path, "r") as zf:
+        members = zf.infolist()
+        if not members:
+            raise ValueError("APK arşivi boş.")
+        for info in members:
+            name = info.filename.replace("\\", "/")
+            parts = [part for part in name.split("/") if part not in ("", ".")]
+            if (not name or name.startswith("/") or re.match(r"^[A-Za-z]:", name)
+                    or any(part == ".." for part in name.split("/"))):
+                raise ValueError(f"Güvensiz APK dosya yolu reddedildi: {info.filename[:100]}")
+            normalized = "/".join(parts)
+            if normalized in seen:
+                raise ValueError(f"APK içinde yinelenen dosya yolu bulundu: {normalized[:100]}")
+            seen.add(normalized)
+            mode = (info.external_attr >> 16) & 0xFFFF
+            if stat.S_ISLNK(mode):
+                raise ValueError(f"APK içinde sembolik bağlantı reddedildi: {normalized[:100]}")
+            if info.flag_bits & 0x1:
+                raise ValueError("Şifrelenmiş ZIP girdileri APK içinde desteklenmiyor.")
+            if info.file_size > max_file_size:
+                raise ValueError(f"APK içindeki dosya izin verilen boyutu aşıyor: {normalized[:100]}")
+            total_size += info.file_size
+            if total_size > max_total_size:
+                raise ValueError("APK açıldığında 8 GB sınırını aşıyor; olası ZIP bombası veya aşırı büyük arşiv.")
+            if info.file_size and info.compress_size == 0:
+                raise ValueError(f"Geçersiz sıkıştırma boyutu: {normalized[:100]}")
+            if info.compress_size and info.file_size / info.compress_size > 1000:
+                raise ValueError(f"Şüpheli sıkıştırma oranı nedeniyle dosya reddedildi: {normalized[:100]}")
+
+        total_files = max(1, len(members))
+        for idx, info in enumerate(members, start=1):
+            name = info.filename.replace("\\", "/")
+            parts = [part for part in name.split("/") if part not in ("", ".")]
+            destination = os.path.realpath(os.path.join(root, *parts))
+            if os.path.commonpath((root, destination)) != root:
+                raise ValueError(f"APK dışına çıkan dosya yolu reddedildi: {info.filename[:100]}")
+            if info.is_dir() or name.endswith("/"):
+                os.makedirs(destination, exist_ok=True)
+            else:
+                os.makedirs(os.path.dirname(destination), exist_ok=True)
+                with zf.open(info, "r") as source, open(destination, "wb") as target:
+                    shutil.copyfileobj(source, target, length=1024 * 1024)
+                permissions = (info.external_attr >> 16) & 0o777
+                if permissions:
+                    os.chmod(destination, permissions)
+            if idx % 100 == 0 or idx == total_files:
+                pct = 2 + int((idx / total_files) * 23)
+                _emit_progress(
+                    log_cb,
+                    pct,
+                    f"APK çıkartılıyor: {idx} / {total_files} dosya",
+                    f"Ne Yapılıyor: Doğrulanmış oyun kaynakları geçici klasöre açılıyor ({name[-44:]})."
+                )
+
+    if not os.path.isfile(os.path.join(root, "AndroidManifest.xml")):
+        raise ValueError("Seçilen ZIP dosyası geçerli bir Android APK değil: AndroidManifest.xml bulunamadı.")
+    return len(members), total_size
+
+
 def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/data/local/tmp/ceviri_work", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google"):
     try:
         if mode == "offline" and (source_lang != "en" or target_lang != "tr"):
@@ -842,20 +910,13 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             "APK paketi açılıyor...",
             f"Ne Yapılıyor: {os.path.basename(apk_path)} arşivinin içindekiler listesi okunuyor."
         )
-        with zipfile.ZipFile(apk_path, 'r') as zf:
-            members = zf.infolist()
-            total_files = max(1, len(members))
-            for idx, member in enumerate(members, start=1):
-                zf.extract(member, work_dir)
-                if idx % 100 == 0 or idx == total_files:
-                    pct = 2 + int((idx / total_files) * 23)
-                    short_name = member.filename[-44:]
-                    _emit_progress(
-                        log_cb,
-                        pct,
-                        f"APK çıkartılıyor: {idx} / {total_files} dosya",
-                        f"Ne Yapılıyor: Oyun kaynakları geçici klasöre açılıyor ({short_name})."
-                    )
+        extracted_count, extracted_bytes = _safe_extract_apk(apk_path, work_dir, log_cb)
+        _emit_progress(
+            log_cb,
+            25,
+            f"APK açıldı: {extracted_count} dosya",
+            f"Ne Yapılıyor: {extracted_bytes / (1024 * 1024):.1f} MB içerik güvenli biçimde çıkarıldı."
+        )
 
         _emit_progress(
             log_cb,
