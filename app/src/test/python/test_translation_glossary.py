@@ -10,6 +10,7 @@ from engine_bridge import (
     translation_glossary_get_approved,
     translation_glossary_list_json,
     translation_glossary_upsert,
+    translation_glossary_learn_preserved_names,
 )
 
 
@@ -84,6 +85,37 @@ class TranslationGlossaryTests(unittest.TestCase):
         )
         self.assertTrue(translation_glossary_delete(self.db_path, term_id))
         self.assertEqual(translation_glossary_get_approved(self.db_path), [])
+
+    def test_declared_character_names_are_learned_automatically(self):
+        learned = translation_glossary_learn_preserved_names(
+            self.db_path, {"Ari", "Mira", "Thanks", "lowercase"}
+        )
+        self.assertEqual(learned, 2)
+        terms = translation_glossary_get_approved(self.db_path)
+        names = {item["src_term"] for item in terms}
+        self.assertEqual(names, {"Ari", "Mira"})
+
+    def test_curated_common_terms_are_reusable_without_manual_approval(self):
+        db = TranslationMemoryDB(self.db_path)
+        try:
+            db.save_approved_many({"Continue": "Devam Et"}, "en", "tr")
+        finally:
+            db.close()
+        global_scope = "library:global:source=en:target=tr"
+        db = TranslationMemoryDB(self.db_path)
+        try:
+            found = db.get_many(["Continue"], scope=global_scope)
+        finally:
+            db.close()
+        self.assertEqual(found.get("Continue"), "Devam Et")
+
+    def test_auto_name_learning_does_not_overwrite_existing_translation(self):
+        translation_glossary_upsert(
+            self.db_path, "Ari", "Ari Bey", category="name", approved=True
+        )
+        translation_glossary_learn_preserved_names(self.db_path, {"Ari"})
+        terms = translation_glossary_get_approved(self.db_path)
+        self.assertEqual(terms[0]["dst_term"], "Ari Bey")
 
 
 if __name__ == "__main__":
