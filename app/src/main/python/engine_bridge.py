@@ -119,6 +119,52 @@ COMMON_ENGLISH_STARTERS = {
 }
 
 
+LIBRARY_UI_WORDS = {
+    "continue", "start", "new game", "load", "save", "auto", "skip", "history",
+    "settings", "preferences", "options", "controls", "audio", "music", "sound",
+    "voice", "volume", "display", "fullscreen", "windowed", "language", "gallery",
+    "extras", "credits", "help", "about", "main menu", "return", "back", "next",
+    "close", "cancel", "confirm", "ok", "yes", "no", "exit", "quit", "pause",
+    "resume", "restart", "retry", "inventory", "items", "equipment", "skills",
+    "status", "stats", "map", "quests", "journal", "shop", "buy", "sell", "use",
+    "equip", "drop", "locked", "unlocked", "chapter", "episode", "day", "night",
+    "morning", "afternoon", "evening", "oh", "ah", "hey", "hello", "hi", "hmm",
+    "thanks", "sorry", "wait", "stop", "look", "come", "go"
+}
+
+def is_library_player_text(value):
+    """Reject resource names, identifiers and code-like strings before translation."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if len(text) < 2 or len(text) > 1200:
+        return False
+    if any(ord(ch) < 32 and ch not in "\t\r\n" for ch in text):
+        return False
+    if text.casefold() in LIBRARY_UI_WORDS:
+        return True
+    if re.search(r"(?i)(?:^|[\s\"'])[\w.-]+\.(?:ttf|otf|woff2?|png|jpe?g|webp|svg|ogg|mp3|wav|mp4|json|xml|css|js|py|rpyc?|apk|dex|so)\b", text):
+        return False
+    if re.search(r"\b[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*\b", text):
+        return False
+    if re.search(r"\b[A-Za-z_][A-Za-z0-9]*_[A-Za-z0-9_]+\b", text):
+        return False
+    if re.search(r"(?<![A-Za-z])[A-Za-z]+[A-Z][A-Za-z0-9]*(?![A-Za-z])", text):
+        return False
+    if any(token in text for token in ("::", "://", "\\", "{%", "%}", "=>", "==", "!=", "&&", "||", "${")):
+        return False
+    if re.search(r"(?i)^\s*(?:def|class|function|import|from|return|yield|lambda|var|let|const|if|else|for|while|switch|case|break|continue|init|label|screen|transform|translate|python|jump|call|menu|play|show|hide|image|style|key)\b", text):
+        return False
+    if re.fullmatch(r"[\d\s\W_]+", text):
+        return False
+    words = re.findall(r"[A-Za-z_][A-Za-z0-9_']*", text)
+    if len(words) == 1:
+        return False
+    identifiers = [w for w in words if "_" in w or re.search(r"[a-z][A-Z]", w)]
+    if len(identifiers) >= max(1, (len(words) + 1) // 2):
+        return False
+    return bool(re.search(r"[A-Za-z]", text))
+
 class TranslationMemoryDB:
     def __init__(self, db_path):
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
@@ -206,7 +252,10 @@ class TranslationMemoryDB:
         now = int(time.time())
         rows = [
             (self._hash(s, scope), s, d, scope, "machine", "translation", now)
-            for s, d in pairs.items() if s and d
+            for s, d in pairs.items()
+            if is_library_player_text(s) and isinstance(d, str) and d.strip()
+            and d.strip().casefold() != s.strip().casefold()
+            and is_library_player_text(d)
         ]
         self.conn.executemany(
             """INSERT OR REPLACE INTO translations
