@@ -157,7 +157,7 @@ def _extract_rgss_archive(arc_path):
         with open(arc_path, "rb") as f:
             archive_size = os.path.getsize(arc_path)
             header = f.read(8)
-            if len(header) != 8 or not header.startswith(b"RGSSAD\\x00"):
+            if len(header) != 8 or not header.startswith(b"RGSSAD\x00"):
                 return
             version = header[7]
 
@@ -196,7 +196,7 @@ def _extract_rgss_archive(arc_path):
                     temp_key = key
                     for i in range(0, data_size, 4):
                         rem = min(4, data_size - i)
-                        chunk_bytes = bytes(enc_data[i:i + rem]).ljust(4, b"\\x00")
+                        chunk_bytes = bytes(enc_data[i:i + rem]).ljust(4, b"\x00")
                         chunk = struct.unpack("<I", chunk_bytes)[0] ^ temp_key
                         enc_data[i:i + rem] = struct.pack("<I", chunk)[:rem]
                         temp_key = (temp_key * 7 + 3) & 0xFFFFFFFF
@@ -248,7 +248,7 @@ def _extract_rgss_archive(arc_path):
                     cur_key = dkey
                     for i in range(0, size, 4):
                         rem = min(4, size - i)
-                        chunk_bytes = bytes(enc_data[i:i + rem]).ljust(4, b"\\x00")
+                        chunk_bytes = bytes(enc_data[i:i + rem]).ljust(4, b"\x00")
                         chunk = struct.unpack("<I", chunk_bytes)[0] ^ cur_key
                         enc_data[i:i + rem] = struct.pack("<I", chunk)[:rem]
                         cur_key = (cur_key * 7 + 3) & 0xFFFFFFFF
