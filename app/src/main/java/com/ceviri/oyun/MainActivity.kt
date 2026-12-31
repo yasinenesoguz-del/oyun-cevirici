@@ -541,7 +541,7 @@ class MainActivity : AppCompatActivity() {
         librarySearchInput = EditText(this).apply {
             hint = "Kaynak veya Türkçe çeviri ara"
             textSize = 13f
-            singleLine = true
+            setSingleLine(true)
             setPadding(16, 8, 16, 8)
             layoutParams = LinearLayout.LayoutParams(0, 104, 1f).apply { setMargins(0, 0, 8, 0) }
         }
