@@ -10,7 +10,7 @@ import hashlib
 import traceback
 import stat
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from deep_translator import GoogleTranslator
+from deep_translator import GoogleTranslator, MyMemoryTranslator
 
 from renpy_handler import process_renpy_game
 from html_handler import process_html_game
@@ -602,8 +602,28 @@ def _emit_progress(log_cb, pct, title, detail=""):
         pass
 
 
-def _translate_online_batch_resilient(batch_items):
-    translator = GoogleTranslator(source='auto', target='tr')
+def _translate_online_batch_resilient(batch_items, source_lang='en', target_lang='tr', provider='google'):
+    if provider == 'mymemory':
+        results = {}
+        for orig, masked in batch_items:
+            done = False
+            for attempt in range(3):
+                try:
+                    translator = MyMemoryTranslator(source=source_lang, target=target_lang)
+                    translated = translator.translate(masked)
+                    if translated and translated.strip():
+                        results[orig] = translated.strip()
+                        done = True
+                        break
+                except Exception:
+                    time.sleep(1.0 + attempt)
+            if not done:
+                raise RuntimeError(
+                    'MyMemory ücretsiz çeviri servisine ulaşılamadı. Bağlantıyı kontrol edip tekrar deneyin.'
+                )
+        return results
+
+    translator = GoogleTranslator(source=source_lang, target=target_lang)
     sep = "\n|||S|||\n"
     joined = sep.join(item[1] for item in batch_items)
     results = {}
@@ -639,7 +659,7 @@ def _translate_online_batch_resilient(batch_items):
     return results
 
 
-def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None):
+def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google"):
     if not lines:
         return []
 
@@ -660,7 +680,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
 
     protector = TagAndNameProtector(extra_names=detected_names)
     unique_lines = list(dict.fromkeys(lines))
-    cache_scope = f"{mode}:{model_name or 'auto'}:target=tr"
+    cache_scope = f"{mode}:{model_name or provider}:source={source_lang}:target={target_lang}"
     cached_map = tm_db.get_many(unique_lines, scope=cache_scope)
 
     to_translate = []
@@ -674,7 +694,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
             cached_map[u_line] = u_line
             continue
         low = stripped.lower()
-        if low in COMMON_GAME_TERMS:
+        if target_lang == "tr" and low in COMMON_GAME_TERMS:
             tr_term = COMMON_GAME_TERMS[low]
             cached_map[u_line] = tr_term
             new_pairs[u_line] = tr_term
@@ -736,7 +756,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
         else:
             batches = [masked_items[i:i + 25] for i in range(0, len(masked_items), 25)]
             completed = 0
-            with ThreadPoolExecutor(max_workers=5) as pool:
+            with ThreadPoolExecutor(max_workers=(3 if provider == "mymemory" else 5)) as pool:
                 futures = {pool.submit(_translate_online_batch_resilient, b): b for b in batches}
                 for fut in as_completed(futures):
                     batch = futures[fut]
@@ -808,8 +828,10 @@ def _find_engine_root(work_dir, candidates, extensions):
     return None
 
 
-def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/data/local/tmp/ceviri_work", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None):
+def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/data/local/tmp/ceviri_work", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google"):
     try:
+        if mode == "offline" and (source_lang != "en" or target_lang != "tr"):
+            raise ValueError("Seçilen çevrimdışı ONNX modelinin doğrulanmış dil çifti İngilizce → Türkçe. Diğer dil çiftleri için çevrimiçi motor seçin veya o dil çiftine ait bir model yükleyin.")
         if os.path.exists(work_dir):
             shutil.rmtree(work_dir, ignore_errors=True)
         os.makedirs(work_dir, exist_ok=True)
@@ -860,6 +882,9 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
                 models_dir=models_dir,
                 log_cb=log_cb,
                 model_name=model_name,
+                source_lang=source_lang,
+                target_lang=target_lang,
+                provider=provider,
             )
 
         if renpy_dir:
