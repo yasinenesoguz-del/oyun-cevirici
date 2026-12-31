@@ -3,6 +3,35 @@ import re
 import zlib
 import struct
 
+RUBY_UI_WORDS = {
+    "continue", "start", "new game", "load", "save", "options", "settings",
+    "yes", "no", "ok", "cancel", "back", "next", "exit", "quit", "inventory",
+    "items", "equipment", "skills", "status", "map", "quests", "journal",
+    "shop", "buy", "sell", "use", "equip", "drop", "attack", "defend",
+}
+
+
+def _is_ruby_player_text(value):
+    """Conservative filter: avoid translating Ruby identifiers and resource keys."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if len(text) < 2 or len(text) > 1000 or not any(ch.isalpha() for ch in text):
+        return False
+    if any(token in text for token in ("/", "\\", "::", "://", "=", "@", "$")):
+        return False
+    if text.lower().endswith((".png", ".jpg", ".ogg", ".wav", ".mp3", ".rb", ".rvdata")):
+        return False
+    words = re.findall(r"[A-Za-z_][A-Za-z0-9_']*", text)
+    if not words:
+        return False
+    if len(words) == 1:
+        return text.lower() in RUBY_UI_WORDS
+    if len(words) > 1 and all("_" in word for word in words):
+        return False
+    return True
+
+
 # ==========================================================
 # 1. KIRIKIRI / KIRIKIRI2 (.xp3 & .ks senaryo dosyaları)
 # ==========================================================
@@ -316,11 +345,7 @@ def _translate_ruby_marshal_file(file_path, translator_fn):
                     text_end = text_start + str_len
                     if 2 <= str_len <= 1000 and text_end <= len(buf):
                         raw_str = buf[text_start:text_end].decode("utf-8")
-                        if (
-                            any(ch.isalpha() for ch in raw_str)
-                            and not raw_str.startswith(("$", "@", "Graphics/", "Audio/", "Data/"))
-                            and not raw_str.endswith((".png", ".ogg", ".wav", ".mp3", ".rb"))
-                        ):
+                        if _is_ruby_player_text(raw_str):
                             candidates.append((pos, text_end, raw_str))
                             pos = text_end
                             continue
