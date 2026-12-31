@@ -60,6 +60,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var pageModels: LinearLayout
     private lateinit var pageReadyApks: LinearLayout
     private lateinit var pageSystem: LinearLayout
+    private lateinit var pageDiagnostics: LinearLayout
 
     private lateinit var gameInfoCard: LinearLayout
     private lateinit var gameIconView: ImageView
@@ -113,6 +114,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var navBtnModels: Button
     private lateinit var navBtnReadyApks: Button
     private lateinit var navBtnSystem: Button
+    private lateinit var navBtnDiagnostics: Button
+    private lateinit var diagnosticsSummaryText: TextView
+    private lateinit var diagnosticsLogView: TextView
+    private lateinit var diagnosticsLogScrollView: ScrollView
 
     private val pickApkLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) hideLoading()
@@ -244,6 +249,7 @@ class MainActivity : AppCompatActivity() {
         shizukuEnabledByUser = prefs.getBoolean("shizuku_enabled", true)
 
         buildUI()
+        loadPersistedLogs()
         applyTheme()
         switchTab(0)
         refreshInstalledModelsList()
@@ -368,11 +374,13 @@ class MainActivity : AppCompatActivity() {
         buildModelsTab()
         buildReadyApksTab()
         buildSystemTab()
+        buildDiagnosticsTab()
 
         scrollContent.addView(pageTranslate)
         scrollContent.addView(pageModels)
         scrollContent.addView(pageReadyApks)
         scrollContent.addView(pageSystem)
+        scrollContent.addView(pageDiagnostics)
         pageScroll.addView(scrollContent)
         rootContainer.addView(pageScroll)
 
@@ -389,11 +397,13 @@ class MainActivity : AppCompatActivity() {
         navBtnModels = createNavButton("Modeller", 1)
         navBtnReadyApks = createNavButton("Hazır APK", 2)
         navBtnSystem = createNavButton("Sistem", 3)
+        navBtnDiagnostics = createNavButton("Hata Merkezi", 4)
 
         bottomNavBar.addView(navBtnTranslate)
         bottomNavBar.addView(navBtnModels)
         bottomNavBar.addView(navBtnReadyApks)
         bottomNavBar.addView(navBtnSystem)
+        bottomNavBar.addView(navBtnDiagnostics)
         rootContainer.addView(bottomNavBar)
 
         setContentView(rootContainer)
@@ -418,9 +428,11 @@ class MainActivity : AppCompatActivity() {
         pageModels.visibility = if (index == 1) View.VISIBLE else View.GONE
         pageReadyApks.visibility = if (index == 2) View.VISIBLE else View.GONE
         pageSystem.visibility = if (index == 3) View.VISIBLE else View.GONE
+        pageDiagnostics.visibility = if (index == 4) View.VISIBLE else View.GONE
         if (index == 1) refreshInstalledModelsList()
         if (index == 2) refreshReadyApksList()
         if (index == 3) updateStorageStatusUI()
+        if (index == 4) diagnosticsLogScrollView.post { diagnosticsLogScrollView.fullScroll(View.FOCUS_DOWN) }
         applyTheme()
     }
     private fun buildTranslateTab() {
@@ -1011,6 +1023,77 @@ class MainActivity : AppCompatActivity() {
         pageSystem.addView(logScrollView)
     }
 
+    private fun buildDiagnosticsTab() {
+        pageDiagnostics = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+
+        val summaryCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 20, 24, 20)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, 14) }
+        }
+
+        val heading = TextView(this).apply {
+            text = "Hata Merkezi ve Sistem Günlüğü"
+            textSize = 16f
+            setTypeface(null, Typeface.BOLD)
+        }
+        diagnosticsSummaryText = TextView(this).apply {
+            text = "Henüz hata yok. İşlem adımları ve gerçek sayaçlar burada görüntülenecek."
+            textSize = 12f
+            setPadding(0, 8, 0, 14)
+        }
+
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val copyButton = Button(this).apply {
+            text = "Günlüğü Kopyala"
+            textSize = 11f
+            isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(0, 88, 1f).apply { setMargins(0, 0, 6, 0) }
+            setOnClickListener {
+                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                clipboard.setPrimaryClip(ClipData.newPlainText("RedGameTranslateLogs", diagnosticsLogView.text))
+                Toast.makeText(this@MainActivity, "Günlük panoya kopyalandı.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        val clearButton = Button(this).apply {
+            text = "Günlüğü Temizle"
+            textSize = 11f
+            isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(0, 88, 1f).apply { setMargins(6, 0, 0, 0) }
+            setOnClickListener {
+                diagnosticsLogView.text = "[SİSTEM] Günlük kullanıcı tarafından temizlendi.\n"
+                logTextView.text = diagnosticsLogView.text
+                File(filesDir, "logs/red_game_translate.log").delete()
+                appendLog("[SİSTEM] Yeni günlük oturumu başlatıldı.")
+            }
+        }
+        actions.addView(copyButton)
+        actions.addView(clearButton)
+        summaryCard.addView(heading)
+        summaryCard.addView(diagnosticsSummaryText)
+        summaryCard.addView(actions)
+        pageDiagnostics.addView(summaryCard)
+
+        diagnosticsLogScrollView = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 560)
+            setPadding(20, 18, 20, 18)
+        }
+        diagnosticsLogView = TextView(this).apply {
+            text = "[SİSTEM] Red Game Translate tanı günlüğü hazır.\n"
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+        }
+        diagnosticsLogScrollView.addView(diagnosticsLogView)
+        pageDiagnostics.addView(diagnosticsLogScrollView)
+    }
+
     private fun updateGameInfoCard(apkFile: File) {
         val sizeMb = apkFile.length() / (1024 * 1024)
         var label = apkFile.name
@@ -1395,7 +1478,13 @@ class MainActivity : AppCompatActivity() {
         logScrollView.background = makeRoundedCard("#0D0E11", "#2B303A", 20f)
         logTextView.setTextColor(Color.parseColor("#D8DEE9"))
 
-        val navButtons = listOf(navBtnTranslate, navBtnModels, navBtnReadyApks, navBtnSystem)
+        if (::diagnosticsSummaryText.isInitialized) diagnosticsSummaryText.setTextColor(subCol)
+        if (::diagnosticsLogView.isInitialized) {
+            diagnosticsLogView.setTextColor(Color.parseColor("#D8DEE9"))
+            diagnosticsLogScrollView.background = makeRoundedCard("#0D0E11", "#2B303A", 20f)
+        }
+
+        val navButtons = listOf(navBtnTranslate, navBtnModels, navBtnReadyApks, navBtnSystem, navBtnDiagnostics)
         navButtons.forEachIndexed { idx, btn ->
             val active = idx == activeTabIndex
             btn.setTextColor(if (active) Color.WHITE else subCol)
@@ -1412,10 +1501,42 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun appendLog(message: String) {
-        val time = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+        val line = "[$time] $message\n"
+        synchronized(this) {
+            try {
+                val dir = File(filesDir, "logs")
+                if (!dir.exists()) dir.mkdirs()
+                val file = File(dir, "red_game_translate.log")
+                if (file.exists() && file.length() > 1024L * 1024L) {
+                    val previous = File(dir, "red_game_translate.log.1")
+                    if (previous.exists()) previous.delete()
+                    file.renameTo(previous)
+                }
+                file.appendText(line, Charsets.UTF_8)
+            } catch (_: Exception) { }
+        }
         runOnUiThread {
-            logTextView.append("\n[$time] $message\n")
-            logScrollView.post { logScrollView.fullScroll(View.FOCUS_DOWN) }
+            if (::logTextView.isInitialized) {
+                logTextView.append(line)
+                logScrollView.post { logScrollView.fullScroll(View.FOCUS_DOWN) }
+            }
+            if (::diagnosticsLogView.isInitialized) {
+                diagnosticsLogView.append(line)
+                diagnosticsLogScrollView.post { diagnosticsLogScrollView.fullScroll(View.FOCUS_DOWN) }
+            }
+        }
+    }
+
+    private fun loadPersistedLogs() {
+        try {
+            val file = File(filesDir, "logs/red_game_translate.log")
+            if (!file.exists()) return
+            val content = file.readText(Charsets.UTF_8).takeLast(100_000)
+            logTextView.text = content
+            diagnosticsLogView.text = content
+        } catch (e: Exception) {
+            appendLog("[UYARI] Önceki günlük okunamadı: ${e.message}")
         }
     }
 
@@ -1425,6 +1546,9 @@ class MainActivity : AppCompatActivity() {
             progressBar.progress = safePct
             progressPercentText.text = "%$safePct"
             statusText.text = text
+            if (::diagnosticsSummaryText.isInitialized) {
+                diagnosticsSummaryText.text = if (detail.isBlank()) text else "$text\n\n$detail"
+            }
             if (detail.isNotBlank()) {
                 liveDetailText.text = detail
             }
