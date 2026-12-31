@@ -315,6 +315,7 @@ def process_renpy_game(renpy_dir, translator_fn, progress_cb=None):
     use_x_prefix = os.path.basename(renpy_dir).startswith("x-")
     extracted_rpa_dir = _extract_rpa_archives(renpy_dir)
     all_strings = []
+    strings_by_file = []
     stats = {
         "files_scanned": 0, "rpy_candidates": 0, "rpy_accepted": 0,
         "rpyc_opcodes": 0, "rpyc_text_candidates": 0, "rpyc_accepted": 0,
@@ -337,10 +338,14 @@ def process_renpy_game(renpy_dir, translator_fn, progress_cb=None):
                 full_path = os.path.join(root, filename)
                 if clean_name.endswith(".rpy"):
                     stats["files_scanned"] += 1
-                    all_strings.extend(_collect_strings_from_rpy(full_path, stats))
+                    file_strings = _collect_strings_from_rpy(full_path, stats)
+                    all_strings.extend(file_strings)
+                    strings_by_file.append((rel_path.replace(os.sep, "/"), file_strings))
                 elif clean_name.endswith(".rpyc"):
                     stats["files_scanned"] += 1
-                    all_strings.extend(_extract_strings_from_rpyc(full_path, stats))
+                    file_strings = _extract_strings_from_rpyc(full_path, stats)
+                    all_strings.extend(file_strings)
+                    strings_by_file.append((rel_path.replace(os.sep, "/"), file_strings))
 
     if os.path.exists(extracted_rpa_dir):
         import shutil
@@ -362,9 +367,21 @@ def process_renpy_game(renpy_dir, translator_fn, progress_cb=None):
         tl_dir = os.path.join(renpy_dir, "tl", "turkish")
         init_filename = "00_auto_turkish.rpy"
     os.makedirs(tl_dir, exist_ok=True)
-    translated = translator_fn(unique_strings) if unique_strings else []
-    if not isinstance(translated, (list, tuple)) or len(translated) != len(unique_strings):
-        raise ValueError("Ren'Py çeviri motoru metin sayısıyla eşleşmeyen sonuç döndürdü.")
+    translated_by_source = {}
+    for source_file, file_strings in strings_by_file:
+        pending = [value for value in dict.fromkeys(file_strings) if value not in translated_by_source]
+        if not pending:
+            continue
+        try:
+            file_translations = translator_fn(pending, source_file=source_file)
+        except TypeError as exc:
+            if "unexpected keyword" not in str(exc):
+                raise
+            file_translations = translator_fn(pending)
+        if not isinstance(file_translations, (list, tuple)) or len(file_translations) != len(pending):
+            raise ValueError("Ren'Py çeviri motoru metin sayısıyla eşleşmeyen sonuç döndürdü.")
+        translated_by_source.update(zip(pending, file_translations))
+    translated = [translated_by_source.get(value, value) for value in unique_strings]
 
     init_file = os.path.join(tl_dir, init_filename)
     with open(init_file, "w", encoding="utf-8") as f:
