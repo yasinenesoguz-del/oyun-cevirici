@@ -88,6 +88,19 @@ class RenPyFilterTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertFalse(renpy_handler._is_clean_dialogue(value))
 
+    def test_translator_receives_relative_source_file(self):
+        with tempfile.TemporaryDirectory() as root:
+            game_dir = os.path.join(root, "game")
+            os.makedirs(os.path.join(game_dir, "chapter"))
+            with open(os.path.join(game_dir, "chapter", "script.rpy"), "w", encoding="utf-8") as handle:
+                handle.write('label start:\\n    "This is a real dialogue line."\\n')
+            captured = []
+            def translator(lines, source_file=""):
+                captured.append(source_file)
+                return ["Türkçe bir diyalog." for _ in lines]
+            renpy_handler.process_renpy_game(game_dir, translator)
+            self.assertEqual(captured, ["chapter/script.rpy"])
+
     def test_no_fake_translation_is_written_when_translator_returns_source(self):
         with tempfile.TemporaryDirectory() as root:
             game_dir = os.path.join(root, "game")
