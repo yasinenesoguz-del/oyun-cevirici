@@ -70,7 +70,7 @@ class XP3ArchiveTests(unittest.TestCase):
 
     def test_raw_index_archive_is_supported(self):
         original = _build_xp3(
-            {"scenario/start.ks": b"*start\\nRaw index dialogue.\\n"},
+            {"scenario/start.ks": b"*start\nRaw index dialogue.\n"},
             compress_index=False,
         )
         with tempfile.TemporaryDirectory() as root:
@@ -83,13 +83,13 @@ class XP3ArchiveTests(unittest.TestCase):
             patched = read_xp3_member(
                 os.path.join(root, "patch.xp3"), "scenario/start.ks"
             ).decode("utf-8")
-            self.assertEqual(patched, "*start\\nTR:Raw index dialogue.\\n")
+            self.assertEqual(patched, "*start\nTR:Raw index dialogue.\n")
 
     def test_continued_index_chain_reads_all_script_entries(self):
         original = _build_xp3(
             {
-                "scenario/one.ks": b"*one\\nFirst scene.\\n",
-                "scenario/two.ks": b"*two\\nSecond scene.\\n",
+                "scenario/one.ks": b"*one\nFirst scene.\n",
+                "scenario/two.ks": b"*two\nSecond scene.\n",
             },
             split_index=True,
         )
@@ -103,11 +103,11 @@ class XP3ArchiveTests(unittest.TestCase):
             patch_path = os.path.join(root, "patch.xp3")
             self.assertEqual(
                 read_xp3_member(patch_path, "scenario/one.ks").decode("utf-8"),
-                "*one\\nTR:First scene.\\n",
+                "*one\nTR:First scene.\n",
             )
             self.assertEqual(
                 read_xp3_member(patch_path, "scenario/two.ks").decode("utf-8"),
-                "*two\\nTR:Second scene.\\n",
+                "*two\nTR:Second scene.\n",
             )
 
     def test_existing_patch_is_never_overwritten(self):
