@@ -215,6 +215,24 @@ class TranslationMemoryDB:
         )
         self.conn.commit()
 
+    def save_approved_many(self, pairs, source_lang="en", target_lang="tr"):
+        """Publish curated deterministic translations without overwriting user corrections."""
+        if not pairs:
+            return
+        scope = f"library:global:source={source_lang}:target={target_lang}"
+        now = int(time.time())
+        rows = [
+            (self._hash(src, scope), src, dst, scope, "approved", "auto-curated", now)
+            for src, dst in pairs.items() if src and dst
+        ]
+        self.conn.executemany(
+            """INSERT OR IGNORE INTO translations
+               (src_hash, src, dst, scope, status, origin, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            rows
+        )
+        self.conn.commit()
+
     def close(self):
         try:
             self.conn.close()
@@ -410,6 +428,42 @@ def translation_glossary_upsert(db_path, src_term, dst_term, source_lang="en",
             term_id = cur.lastrowid
         db.conn.commit()
         return int(term_id)
+    finally:
+        db.close()
+
+
+def translation_glossary_learn_preserved_names(db_path, names, source_lang="en", target_lang="tr"):
+    """Auto-approve only declared character names preserved verbatim from the game script."""
+    safe_names = sorted({str(name).strip() for name in (names or [])})[:100]
+    safe_names = [name for name in safe_names
+                  if re.fullmatch(r"[A-Z][A-Za-z0-9_-]{1,30}", name)
+                  and name not in COMMON_ENGLISH_STARTERS
+                  and name.lower() not in COMMON_GAME_TERMS]
+    if not safe_names:
+        return 0
+    db = TranslationMemoryDB(db_path)
+    learned = 0
+    try:
+        now = int(time.time())
+        for name in safe_names:
+            existing = db.conn.execute(
+                """SELECT dst_term FROM glossary_terms WHERE src_term=? AND source_lang=?
+                   AND target_lang=? AND scope='global' AND category='name' LIMIT 1""",
+                (name, source_lang, target_lang)
+            ).fetchone()
+            if existing and existing[0] != name:
+                continue
+            cur = db.conn.execute(
+                """INSERT OR IGNORE INTO glossary_terms
+                   (src_term, dst_term, source_lang, target_lang, scope, category,
+                    case_sensitive, status, context, origin, updated_at)
+                   VALUES (?, ?, ?, ?, 'global', 'name', 1, 'approved',
+                           'Character name preserved from game script', 'auto-preserved-name', ?)""",
+                (name, name, source_lang, target_lang, now)
+            )
+            learned += max(0, cur.rowcount)
+        db.conn.commit()
+        return learned
     finally:
         db.close()
 
@@ -1036,6 +1090,11 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
             for match in re.findall(r'Character\s*\(\s*["\']([A-Z][a-zA-Z0-9_-]{1,20})["\']', ln):
                 detected_names.add(match)
 
+        # Script-declared character names are safe to remember when kept verbatim.
+        translation_glossary_learn_preserved_names(
+            db_path, detected_names, source_lang, target_lang
+        )
+
         glossary_terms = translation_glossary_get_approved(
             db_path, source_lang, target_lang, scope="global", limit=500
         )
@@ -1050,6 +1109,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
 
         to_translate = []
         new_pairs = {}
+        curated_pairs = {}
 
         for u_line in unique_lines:
             if u_line in cached_map:
@@ -1063,8 +1123,12 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                 tr_term = COMMON_GAME_TERMS[low]
                 cached_map[u_line] = tr_term
                 new_pairs[u_line] = tr_term
+                curated_pairs[u_line] = tr_term
                 continue
             to_translate.append(u_line)
+
+        # Built-in menu labels are curated deterministic translations.
+        tm_db.save_approved_many(curated_pairs, source_lang, target_lang)
 
         total_new = len(to_translate)
         cached_count = len(unique_lines) - total_new
