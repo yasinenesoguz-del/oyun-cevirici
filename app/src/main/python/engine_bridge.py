@@ -184,6 +184,12 @@ def diagnose_exception(exc):
             "• SEBEP: 'Çevrimdışı Yerel AI' seçeneğini işaretlediniz ancak cihaz hafızasında henüz yüklü bir model yok.\n"
             "• ÇÖZÜM: Önce 'Modeller' sekmesinden model ZIP dosyasını yükleyin veya alttaki butondan 'Çevrimiçi Motor'a geçin."
         )
+    if "XP3" in raw.upper() or "KIRIKIRI" in raw.upper():
+        return (
+            f"[HATA TÜRÜ: Kirikiri / XP3 Uyumluluğu ({err_type})]\\n"
+            f"• SEBEP: {raw}\\n"
+            "• ÇÖZÜM: Kaynak arşiv korunmuştur. Bu sürüm standart, şifresiz XP3 indexleri ile zlib/raw .ks segmentlerini işler; özel şifreleme veya bilinmeyen index biçimleri için ayrı uyumluluk gerekir."
+        )
     if "Desteklenmeyen APK yapısı" in raw:
         return (
             "[HATA TÜRÜ: Uyumsuz Oyun Motoru]\n"
@@ -941,6 +947,13 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             ("assets/www", "www", "assets/html", "html", "game/www", "assets/data", "game/data", "assets/game", "game"),
             (".html", ".htm", ".ks", ".json"),
         )
+        # A Kirikiri APK often contains metadata JSON or loose assets beside
+        # its XP3 archives. Detect the archive before the generic HTML scanner.
+        xp3_present = any(
+            filename.lower().endswith(".xp3")
+            for current, dirs, files in os.walk(work_dir)
+            for filename in files
+        )
 
         def translator_fn(lines):
             return translate_text_list(
@@ -979,6 +992,16 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             renpy_stats = process_renpy_game(
                 renpy_dir, translator_fn, progress_cb=report_renpy_filter_stats
             )
+        elif xp3_present:
+            _emit_progress(
+                log_cb,
+                28,
+                "Motor bulundu: Kirikiri / XP3",
+                "Ne Yapılıyor: XP3 indexleri okunuyor; desteklenen KAG .ks senaryoları güvenli biçimde yamalanıyor."
+            )
+            engine = detect_and_process_classic_engines(work_dir, translator_fn)
+            if not engine or not engine.startswith("Kirikiri2"):
+                raise ValueError("Kirikiri XP3 arşivi bulundu ancak güvenli biçimde işlenemedi.")
         elif www_dir:
             _emit_progress(
                 log_cb,
