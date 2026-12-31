@@ -136,6 +136,24 @@ class TranslationMemoryDB:
             if column not in columns:
                 self.conn.execute(statement)
         self.conn.execute("CREATE INDEX IF NOT EXISTS idx_translations_updated ON translations(updated_at DESC)")
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS glossary_terms (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                src_term TEXT NOT NULL,
+                dst_term TEXT NOT NULL,
+                source_lang TEXT NOT NULL,
+                target_lang TEXT NOT NULL,
+                scope TEXT NOT NULL DEFAULT 'global',
+                category TEXT NOT NULL DEFAULT 'contextual',
+                case_sensitive INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'machine',
+                context TEXT NOT NULL DEFAULT '',
+                origin TEXT NOT NULL DEFAULT 'user',
+                updated_at INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_glossary_lookup ON glossary_terms(source_lang, target_lang, scope, status)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_glossary_source ON glossary_terms(src_term COLLATE NOCASE)")
         self.conn.commit()
 
     def _hash(self, text, scope=""):
@@ -309,6 +327,125 @@ def translation_library_delete(db_path, src_hash):
         db.close()
 
 
+
+def translation_glossary_list_json(db_path, query="", status_filter="all", scope_filter="all", limit=250):
+    """Return a bounded searchable glossary view; records stay on SQLite, not in RAM."""
+    db = TranslationMemoryDB(db_path)
+    try:
+        limit = max(1, min(int(limit), 500))
+        query = str(query or "").strip()
+        where, args = [], []
+        if query:
+            where.append("(src_term LIKE ? OR dst_term LIKE ? OR context LIKE ?)")
+            args.extend([f"%{query}%", f"%{query}%", f"%{query}%"])
+        if status_filter in ("approved", "machine"):
+            where.append("status=?")
+            args.append(status_filter)
+        if scope_filter in ("global", "game"):
+            where.append("scope=?")
+            args.append(scope_filter)
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        total = db.conn.execute("SELECT COUNT(*) FROM glossary_terms").fetchone()[0]
+        approved = db.conn.execute("SELECT COUNT(*) FROM glossary_terms WHERE status='approved'").fetchone()[0]
+        rows = db.conn.execute(
+            "SELECT id, src_term, dst_term, source_lang, target_lang, scope, category, "
+            "case_sensitive, status, context, updated_at FROM glossary_terms"
+            + clause + " ORDER BY updated_at DESC, src_term COLLATE NOCASE LIMIT ?",
+            args + [limit]
+        ).fetchall()
+        return json.dumps({
+            "total": total, "approved": approved,
+            "entries": [{
+                "id": row[0], "source": row[1], "translation": row[2],
+                "source_lang": row[3], "target_lang": row[4], "scope": row[5],
+                "category": row[6], "case_sensitive": bool(row[7]),
+                "status": row[8], "context": row[9], "updated_at": int(row[10] or 0)
+            } for row in rows]
+        }, ensure_ascii=False)
+    finally:
+        db.close()
+
+
+def translation_glossary_upsert(db_path, src_term, dst_term, source_lang="en",
+                                target_lang="tr", scope="global", category="contextual",
+                                case_sensitive=False, approved=False, context=""):
+    """Create/update a glossary term. Only approved name/fixed terms are enforced."""
+    source = str(src_term or "").strip()
+    target = str(dst_term or "").strip()
+    if not source or not target:
+        raise ValueError("Kaynak ve karşılık alanları boş bırakılamaz.")
+    if len(source) > 160 or len(target) > 240:
+        raise ValueError("Terim uzunluğu sınırı aşıldı.")
+    if scope not in ("global", "game"):
+        raise ValueError("Geçersiz sözlük kapsamı.")
+    if category not in ("name", "fixed", "contextual"):
+        raise ValueError("Geçersiz terim kategorisi.")
+    if len(str(context or "")) > 500:
+        raise ValueError("Bağlam notu 500 karakterden uzun olamaz.")
+    db = TranslationMemoryDB(db_path)
+    try:
+        row = db.conn.execute(
+            """SELECT id FROM glossary_terms WHERE src_term=? AND source_lang=?
+               AND target_lang=? AND scope=? AND category=? AND context=? LIMIT 1""",
+            (source, source_lang, target_lang, scope, category, str(context or ""))
+        ).fetchone()
+        now = int(time.time())
+        status = "approved" if approved else "machine"
+        if row:
+            db.conn.execute(
+                """UPDATE glossary_terms SET dst_term=?, case_sensitive=?, status=?,
+                   origin='user', updated_at=? WHERE id=?""",
+                (target, int(bool(case_sensitive)), status, now, row[0])
+            )
+            term_id = row[0]
+        else:
+            cur = db.conn.execute(
+                """INSERT INTO glossary_terms
+                   (src_term, dst_term, source_lang, target_lang, scope, category,
+                    case_sensitive, status, context, origin, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'user', ?)""",
+                (source, target, source_lang, target_lang, scope, category,
+                 int(bool(case_sensitive)), status, str(context or ""), now)
+            )
+            term_id = cur.lastrowid
+        db.conn.commit()
+        return int(term_id)
+    finally:
+        db.close()
+
+
+def translation_glossary_delete(db_path, term_id):
+    db = TranslationMemoryDB(db_path)
+    try:
+        cur = db.conn.execute("DELETE FROM glossary_terms WHERE id=?", (int(term_id),))
+        db.conn.commit()
+        return cur.rowcount > 0
+    finally:
+        db.close()
+
+
+def translation_glossary_get_approved(db_path, source_lang="en", target_lang="tr",
+                                       scope="global", limit=500):
+    """Load only a bounded set of approved glossary rows matching the active language pair."""
+    db = TranslationMemoryDB(db_path)
+    try:
+        rows = db.conn.execute(
+            """SELECT src_term, dst_term, category, case_sensitive
+               FROM glossary_terms
+               WHERE source_lang=? AND target_lang=? AND status='approved'
+                 AND scope IN ('global', ?)
+               ORDER BY CASE WHEN scope=? THEN 0 ELSE 1 END, LENGTH(src_term) DESC
+               LIMIT ?""",
+            (source_lang, target_lang, scope, scope, max(1, min(int(limit), 500)))
+        ).fetchall()
+        return [{
+            "src_term": row[0], "dst_term": row[1], "category": row[2],
+            "case_sensitive": bool(row[3])
+        } for row in rows]
+    finally:
+        db.close()
+
+
 def diagnose_exception(exc):
     raw = str(exc)
     err_type = type(exc).__name__
@@ -383,14 +520,32 @@ def diagnose_exception(exc):
 
 
 class TagAndNameProtector:
-    def __init__(self, extra_names=None):
+    def __init__(self, extra_names=None, glossary_terms=None):
         self.tag_pattern = re.compile(r'(\[[^\[\]]+\]|\{[^{}]+\}|<[^>]+>|\n|\\r|\\t|%%|%\d+\$[sdif]|%[sdif])')
         self.extra_names = set(extra_names or [])
+        self.glossary_terms = [
+            item for item in (glossary_terms or [])
+            if item.get("src_term") and item.get("dst_term")
+            and item.get("category") in ("name", "fixed")
+        ]
 
     def _mask_proper_nouns(self, text, tokens):
+        # Only approved names/fixed terms are enforced; contextual words remain model-decided.
+        for item in sorted(self.glossary_terms, key=lambda value: len(value["src_term"]), reverse=True):
+            source = item["src_term"].strip()
+            target = item["dst_term"].strip()
+            if len(source) < 2 or not target:
+                continue
+            flags = 0 if item.get("case_sensitive") else re.IGNORECASE
+            pat = re.compile(rf'(?<!\w){re.escape(source)}(?!\w)', flags)
+            def _rep_glossary(_match, replacement=target):
+                tokens.append(replacement)
+                return f" __XTAG{len(tokens)-1}__ "
+            text = pat.sub(_rep_glossary, text)
+
         for name in sorted(self.extra_names, key=len, reverse=True):
             if len(name) >= 2:
-                pat = re.compile(rf'\b{re.escape(name)}\b')
+                pat = re.compile(rf'(?<!\w){re.escape(name)}(?!\w)')
                 def _rep_known(m):
                     tokens.append(m.group(0))
                     return f" __XTAG{len(tokens)-1}__ "
@@ -881,7 +1036,13 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
             for match in re.findall(r'Character\s*\(\s*["\']([A-Z][a-zA-Z0-9_-]{1,20})["\']', ln):
                 detected_names.add(match)
 
-        protector = TagAndNameProtector(extra_names=detected_names)
+        glossary_terms = translation_glossary_get_approved(
+            db_path, source_lang, target_lang, scope="global", limit=500
+        )
+        protector = TagAndNameProtector(
+            extra_names=detected_names,
+            glossary_terms=glossary_terms
+        )
         unique_lines = list(dict.fromkeys(lines))
         engine_scope = model_name if mode == "offline" and model_name else provider
         cache_scope = f"{mode}:{engine_scope}:source={source_lang}:target={target_lang}"
