@@ -738,6 +738,28 @@ def test_offline_model(models_dir, model_name=None):
     return f"TEST BAŞARILI | Model: {os.path.basename(loaded_root)} | Girdi: {sample} | Çıktı: {result[0]}"
 
 
+def _find_engine_root(work_dir, candidates, extensions):
+    """Check known game resource roots instead of recursively scanning the whole APK."""
+    wanted = tuple(ext.lower() for ext in extensions)
+    for relative in candidates:
+        root = os.path.join(work_dir, relative)
+        if not os.path.isdir(root):
+            continue
+        for current, dirs, files in os.walk(root):
+            dirs[:] = [
+                d for d in dirs
+                if not d.startswith(".")
+                and d.lower() not in {
+                    "common", "renpy", "node_modules", "cache", "caches",
+                    "audio", "bgm", "se", "voice", "voices", "movies",
+                    "video", "videos", "fonts", "screenshots",
+                }
+            ]
+            if any(name.lower().endswith(wanted) for name in files):
+                return root
+    return None
+
+
 def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/data/local/tmp/ceviri_work", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None):
     try:
         if os.path.exists(work_dir):
@@ -772,13 +794,27 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             "Ne Yapılıyor: Klasör yapısı taranarak Ren'Py, HTML, RPG Maker veya Kirikiri motoru aranıyor."
         )
 
-        renpy_dir = os.path.join(work_dir, "assets", "x-game")
-        www_dir = os.path.join(work_dir, "assets", "www")
+        renpy_dir = _find_engine_root(
+            work_dir,
+            ("assets/x-game", "assets/game", "game", "renpy/game"),
+            (".rpy", ".rpyc", ".rpa"),
+        )
+        www_dir = _find_engine_root(
+            work_dir,
+            ("assets/www", "www", "assets/html", "html", "game/www"),
+            (".html", ".htm", ".ks"),
+        )
 
         def translator_fn(lines):
-            return translate_text_list(lines, mode=mode, models_dir=models_dir, log_cb=log_cb, model_name=model_name)
+            return translate_text_list(
+                lines,
+                mode=mode,
+                models_dir=models_dir,
+                log_cb=log_cb,
+                model_name=model_name,
+            )
 
-        if os.path.exists(renpy_dir):
+        if renpy_dir:
             engine = "Ren'Py"
             _emit_progress(
                 log_cb,
@@ -803,14 +839,28 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             renpy_stats = process_renpy_game(
                 renpy_dir, translator_fn, progress_cb=report_renpy_filter_stats
             )
-        elif os.path.exists(www_dir):
+        elif www_dir:
             _emit_progress(
                 log_cb,
                 28,
                 "Motor bulundu: HTML / RPG Maker / Tyrano",
                 "Ne Yapılıyor: assets/www altındaki diyalog JSON, HTML ve .ks sahne dosyaları okunuyor."
             )
-            engine = process_html_game(www_dir, translator_fn)
+            def report_html_filter_stats(stats):
+                _emit_progress(
+                    log_cb,
+                    29,
+                    f"HTML metin havuzu hazırlandı ({stats.get('text_candidates', 0)} aday)",
+                    (
+                        f"Ne Yapılıyor: {stats.get('files_scanned', 0)} dosya incelendi; "
+                        f"HTML: {stats.get('html_files', 0)}, JSON: {stats.get('json_files', 0)}, "
+                        f"Tyrano .ks: {stats.get('ks_files', 0)}."
+                    )
+                )
+
+            engine = process_html_game(
+                www_dir, translator_fn, progress_cb=report_html_filter_stats
+            )
         else:
             classic_engine = detect_and_process_classic_engines(work_dir, translator_fn)
             if classic_engine:
