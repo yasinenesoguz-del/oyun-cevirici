@@ -66,6 +66,24 @@ class TranslationLibraryTests(unittest.TestCase):
         payload = json.loads(translation_library_list_json(self.db_path))
         self.assertEqual(payload["total"], 0)
 
+    def test_deleting_approved_entry_removes_global_reuse(self):
+        db = TranslationMemoryDB(self.db_path)
+        scope_a = "offline:opus:source=en:target=tr"
+        scope_b = "online:google:source=en:target=tr"
+        db.save_many({"See you": "Görüşürüz"}, scope=scope_a)
+        entry_hash = db._hash("See you", scope_a)
+        db.close()
+        translation_library_update(self.db_path, entry_hash, "Hoşça kal", approved=True)
+
+        self.assertEqual(
+            TranslationMemoryDB(self.db_path).get_many(["See you"], scope=scope_b)["See you"],
+            "Hoşça kal"
+        )
+        self.assertTrue(translation_library_delete(self.db_path, entry_hash))
+        db = TranslationMemoryDB(self.db_path)
+        self.assertNotIn("See you", db.get_many(["See you"], scope=scope_b))
+        db.close()
+
 
 if __name__ == "__main__":
     unittest.main()
