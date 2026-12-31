@@ -100,7 +100,15 @@ def main():
     tokenizer_path = Path(hf_hub_download("TozAI/Toz-Cevir-1", "tokenizer.model", revision="v1.0.0"))
     shutil.copy2(tokenizer_path, out / "tokenizer.model")
 
-    # Also create dynamic-int8 graphs for CPU-first Android inference. Keep FP32\n    # graphs in the package as a fallback if a device/runtime rejects quantized ops.\n    from onnxruntime.quantization import QuantType, quantize_dynamic\n    encoder_int8 = out / "encoder.int8.onnx"\n    decoder_int8 = out / "decoder.int8.onnx"\n    quantize_dynamic(str(encoder_path), str(encoder_int8), weight_type=QuantType.QInt8)\n    quantize_dynamic(str(decoder_path), str(decoder_int8), weight_type=QuantType.QInt8)\n\n    config = {
+    # Also create dynamic-int8 graphs for CPU-first Android inference. Keep FP32
+    # graphs in the package as a fallback if a device/runtime rejects quantized ops.
+    from onnxruntime.quantization import QuantType, quantize_dynamic
+    encoder_int8 = out / "encoder.int8.onnx"
+    decoder_int8 = out / "decoder.int8.onnx"
+    quantize_dynamic(str(encoder_path), str(encoder_int8), weight_type=QuantType.QInt8)
+    quantize_dynamic(str(decoder_path), str(decoder_int8), weight_type=QuantType.QInt8)
+
+    config = {
         "model": "TozAI/Toz-Cevir-1",
         "revision": "v1.0.0",
         "source_language": "en",
@@ -113,8 +121,10 @@ def main():
         "eos_token_id": 3,
         "vocab_size": 32000,
         "max_source_tokens": 254,
-        "encoder_file": "encoder.onnx",
-        "decoder_file": "decoder.onnx",
+        "encoder_file": "encoder.int8.onnx",
+        "decoder_file": "decoder.int8.onnx",
+        "encoder_fallback_file": "encoder.onnx",
+        "decoder_fallback_file": "decoder.onnx",
         "tokenizer_file": "tokenizer.model",
     }
     (out / "config.json").write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
