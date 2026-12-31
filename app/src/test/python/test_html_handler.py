@@ -19,7 +19,7 @@ class HtmlEngineTests(unittest.TestCase):
                     f,
                 )
             with open(os.path.join(root, "scene.ks"), "w", encoding="utf-8") as f:
-                f.write("Hello, traveler!\\n[glink text=\\"Continue\\"]\\n")
+                f.write('Hello, traveler!\\n[glink text="Continue"]\\n')
             with open(os.path.join(root, "node_modules", "vendor.html"), "w", encoding="utf-8") as f:
                 f.write("<p>Do not translate vendor files.</p>")
 
@@ -34,6 +34,7 @@ class HtmlEngineTests(unittest.TestCase):
             self.assertIn("TyranoScript", engine)
             self.assertIn("Hello there!", translated_batches)
             self.assertIn("Welcome to the game.", translated_batches)
+            self.assertIn("Continue", translated_batches)
             self.assertNotIn("Do not translate vendor files.", translated_batches)
             self.assertEqual(captured["html_files"], 1)
             self.assertEqual(captured["json_files"], 1)
