@@ -186,8 +186,8 @@ def diagnose_exception(exc):
         )
     if "XP3" in raw.upper() or "KIRIKIRI" in raw.upper():
         return (
-            f"[HATA TÜRÜ: Kirikiri / XP3 Uyumluluğu ({err_type})]\\n"
-            f"• SEBEP: {raw}\\n"
+            f"[HATA TÜRÜ: Kirikiri / XP3 Uyumluluğu ({err_type})]\n"
+            f"• SEBEP: {raw}\n"
             "• ÇÖZÜM: Kaynak arşiv korunmuştur. Bu sürüm standart, şifresiz XP3 indexleri ile zlib/raw .ks segmentlerini işler; özel şifreleme veya bilinmeyen index biçimleri için ayrı uyumluluk gerekir."
         )
     if "Desteklenmeyen APK yapısı" in raw:
@@ -231,7 +231,7 @@ def diagnose_exception(exc):
 
 class TagAndNameProtector:
     def __init__(self, extra_names=None):
-        self.tag_pattern = re.compile(r'(\[[^\[\]]+\]|\{[^{}]+\}|<[^>]+>|\\n|\\r|\\t|%%|%\d+\$[sdif]|%[sdif])')
+        self.tag_pattern = re.compile(r'(\[[^\[\]]+\]|\{[^{}]+\}|<[^>]+>|\n|\\r|\\t|%%|%\d+\$[sdif]|%[sdif])')
         self.extra_names = set(extra_names or [])
 
     def _mask_proper_nouns(self, text, tokens):
