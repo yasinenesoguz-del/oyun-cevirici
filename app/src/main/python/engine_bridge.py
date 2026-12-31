@@ -285,13 +285,60 @@ class OfflineModelManager:
         except Exception as e:
             raise RuntimeError(diagnose_exception(e))
 
-    def load_active_model(self):
-        onnx_files = glob.glob(os.path.join(self.models_dir, "**", "*.onnx"), recursive=True)
-        json_files = glob.glob(os.path.join(self.models_dir, "**", "*.json"), recursive=True)
+    def load_active_model(self, model_name=None):
+        """Load exactly one model directory; never mix vocabularies from different models."""
+        self.vocab.clear()
+        self.id_to_token.clear()
+        self.simple_dict.clear()
+        self.encoder_path = None
+        self.decoder_path = None
 
-        if not onnx_files and not json_files:
-            raise FileNotFoundError("Henüz harici bir model içe aktarılmadı.")
+        if model_name:
+            root = os.path.realpath(os.path.join(self.models_dir, model_name))
+            base = os.path.realpath(self.models_dir)
+            if os.path.commonpath((base, root)) != base or not os.path.isdir(root):
+                raise FileNotFoundError("Seçilen çevrimdışı model klasörü bulunamadı.")
+            candidate_roots = [root]
+        else:
+            candidate_roots = sorted(
+                [p.path for p in os.scandir(self.models_dir) if p.is_dir()],
+                key=lambda p: os.path.getmtime(p),
+                reverse=True,
+            )
+            candidate_roots.append(self.models_dir)
 
+        selected_root = None
+        selected_files = None
+        for root in candidate_roots:
+            onnx_files = glob.glob(os.path.join(root, "**", "*.onnx"), recursive=True)
+            json_files = glob.glob(os.path.join(root, "**", "*.json"), recursive=True)
+            has_encoder = any("encoder" in os.path.basename(p).lower() for p in onnx_files)
+            has_decoder = any(
+                "decoder" in os.path.basename(p).lower()
+                and "with_past" not in os.path.basename(p).lower()
+                for p in onnx_files
+            )
+            has_vocab = any(
+                "vocab" in os.path.basename(p).lower()
+                or "tokenizer" in os.path.basename(p).lower()
+                for p in json_files
+            )
+            has_dictionary = any(
+                os.path.basename(p).lower() not in ("config.json", "tokenizer.json")
+                and "vocab" not in os.path.basename(p).lower()
+                for p in json_files
+            )
+            if (has_encoder and has_decoder and has_vocab) or (not onnx_files and has_dictionary):
+                selected_root = root
+                selected_files = (onnx_files, json_files)
+                break
+
+        if selected_root is None or selected_files is None:
+            raise FileNotFoundError(
+                "Geçerli model bulunamadı. ONNX için encoder, decoder ve tokenizer/vocab dosyaları gerekir."
+            )
+
+        onnx_files, json_files = selected_files
         for of in onnx_files:
             low = os.path.basename(of).lower()
             if "encoder" in low:
@@ -320,14 +367,25 @@ class OfflineModelManager:
                             if isinstance(v, int):
                                 self.vocab[str(k)] = int(v)
                                 self.id_to_token[int(v)] = str(k)
-                elif isinstance(data, dict):
-                    self.simple_dict.update({k.lower(): str(v) for k, v in data.items() if isinstance(v, str)})
-            except Exception:
-                pass
+                elif isinstance(data, dict) and not onnx_files:
+                    self.simple_dict.update({
+                        str(k).lower(): str(v)
+                        for k, v in data.items()
+                        if isinstance(v, str)
+                    })
+            except (OSError, ValueError, TypeError):
+                continue
 
+        if self.encoder_path and (not self.decoder_path or not self.vocab):
+            raise RuntimeError(
+                "ONNX modeli eksik: encoder, decoder ve desteklenen vocab/tokenizer birlikte bulunmalı."
+            )
         if self.vocab:
             self.unk_id = self.vocab.get("<unk>", 1)
             self.max_piece_len = min(20, max((len(k) for k in self.vocab.keys()), default=16))
+        if not self.encoder_path and not self.simple_dict:
+            raise RuntimeError("Seçilen klasörde kullanılabilir bir ONNX modeli veya sözlük bulunamadı.")
+        return selected_root
 
     def _encode_text(self, text):
         normalized = "▁" + re.sub(r"\s+", "▁", text.strip())
@@ -475,11 +533,14 @@ def _translate_online_batch_resilient(batch_items):
             except Exception:
                 time.sleep(1.0)
         if not done:
-            results[orig] = masked
+            raise RuntimeError(
+                "Google Translate ücretsiz uç noktasına bu metin için ulaşılamadı; "
+                "çeviri sessizce atlanmadı. İnternet bağlantısını kontrol edip yeniden deneyin."
+            )
     return results
 
 
-def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None):
+def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None):
     if not lines:
         return []
 
@@ -544,20 +605,16 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                 "Ne Yapılıyor: ONNX encoder/decoder ağı ve Türkçe sözlük tabloları hazırlanıyor."
             )
             manager = OfflineModelManager(models_dir)
-            manager.load_active_model()
+            manager.load_active_model(model_name)
             chunk_size = 8
             completed = 0
             for i in range(0, len(masked_items), chunk_size):
                 chunk = masked_items[i:i + chunk_size]
-                try:
-                    raw_list = manager.translate_lines([m for _, m in chunk])
-                except Exception:
-                    raw_list = []
-                    for _, m_single in chunk:
-                        try:
-                            raw_list.extend(manager.translate_lines([m_single[:220]]))
-                        except Exception:
-                            raw_list.append(m_single)
+                raw_list = manager.translate_lines([m for _, m in chunk])
+                if len(raw_list) != len(chunk):
+                    raise RuntimeError(
+                        f"Çevrimdışı model {len(chunk)} girdi için {len(raw_list)} çıktı üretti."
+                    )
 
                 for (orig, _), raw_tr in zip(chunk, raw_list):
                     final_tr = protector.unmask(raw_tr, tokens_map[orig])
@@ -608,7 +665,24 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
     return [cached_map.get(ln, ln) for ln in lines]
 
 
-def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/data/local/tmp/ceviri_work", models_dir="/sdcard/OyunCevirici/models", log_cb=None):
+
+def test_offline_model(models_dir, model_name=None):
+    """Run a real English-to-Turkish smoke test; file presence alone is not success."""
+    manager = OfflineModelManager(models_dir)
+    loaded_root = manager.load_active_model(model_name)
+    sample = "Hello, how are you?"
+    result = manager.translate_lines([sample])
+    if len(result) != 1 or not isinstance(result[0], str) or not result[0].strip():
+        raise RuntimeError("Model test başarısız: model boş veya geçersiz çıktı üretti.")
+    if result[0].strip().casefold() == sample.casefold():
+        raise RuntimeError(
+            "Model dosyaları bulundu ancak örnek cümle çevrilmedi. "
+            "Tokenizer, model mimarisi veya kaynak/hedef dil eşleşmiyor olabilir."
+        )
+    return f"TEST BAŞARILI | Model: {os.path.basename(loaded_root)} | Girdi: {sample} | Çıktı: {result[0]}"
+
+
+def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/data/local/tmp/ceviri_work", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None):
     try:
         if os.path.exists(work_dir):
             shutil.rmtree(work_dir, ignore_errors=True)
@@ -646,7 +720,7 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
         www_dir = os.path.join(work_dir, "assets", "www")
 
         def translator_fn(lines):
-            return translate_text_list(lines, mode=mode, models_dir=models_dir, log_cb=log_cb)
+            return translate_text_list(lines, mode=mode, models_dir=models_dir, log_cb=log_cb, model_name=model_name)
 
         if os.path.exists(renpy_dir):
             engine = "Ren'Py"
