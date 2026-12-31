@@ -28,3 +28,23 @@ class LimitTests(unittest.TestCase):
 
     def fail_model(self):
         raise RuntimeError("session unavailable")
+
+    def test_limit_does_not_stop_next_sentence(self):
+        import sys
+        import tempfile
+        from types import SimpleNamespace
+        from unittest.mock import patch, Mock
+        from engine_bridge import OfflineModelManager
+
+        greedy = Mock()
+        greedy.run.side_effect = [[], [1], [2], [], [3]]
+        java = SimpleNamespace(jclass=lambda name: greedy)
+        with tempfile.TemporaryDirectory() as work, patch.dict(sys.modules, java=java):
+            manager = OfflineModelManager(work)
+            manager._ort_env = manager._encoder_session = manager._decoder_session = Mock()
+            manager._encode_text = lambda text: [42]
+            manager._decode_ids = lambda ids: {1: "Merhaba.", 2: "Gel.", 3: "Son."}[ids[0]]
+            self.assertEqual(manager._run_onnx_translate(["Hello. Come.", "Loop", "End."]),
+                             ["Merhaba. Gel.", "Loop", "Son."])
+            self.assertEqual((manager.limit_splits, manager.limit_skipped), (1, 1))
+            manager.close()

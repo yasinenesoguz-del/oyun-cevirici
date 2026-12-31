@@ -183,7 +183,6 @@ class MainActivity : AppCompatActivity() {
                     updateGameInfoCard(dest) // ağır iş: arka planda çalışır
                     runOnUiThread {
                         hideLoading()
-                        btnStart.isEnabled = true
                         btnSelectApk.text = "APK değiştir"
                         btnStart.isEnabled = true
                         errorSolverCard.visibility = View.GONE
@@ -194,7 +193,8 @@ class MainActivity : AppCompatActivity() {
                 } catch (e: Exception) {
                     runOnUiThread {
                         hideLoading()
-                        btnStart.isEnabled = true
+                        selectedApkFile = null
+                        btnStart.isEnabled = false
                         showErrorSolver("STORAGE_COPY", "APK Kopyalama Hatası", "Dosya kopyalanırken depolama veya okuma hatası oluştu: ${e.message}")
                         appendLog("[HATA] APK okunamadı: ${e.message}")
                     }
@@ -2601,13 +2601,14 @@ class MainActivity : AppCompatActivity() {
                     is Spinner -> {
                         child.minimumHeight = dp(48)
                         child.backgroundTintList = ColorStateList.valueOf(subCol)
-                        child.invalidateViews()
+                        (child.adapter as? ArrayAdapter<*>)?.notifyDataSetChanged()
                     }
                     is Button -> {
                         child.setTextColor(titleCol)
                         child.background = null
                     }
                     is TextView -> child.setTextColor(if (child.textSize >= 15 * resources.displayMetrics.scaledDensity) titleCol else subCol)
+                    is RadioGroup -> Unit
                     is LinearLayout -> tintLabels(child)
                 }
             }
