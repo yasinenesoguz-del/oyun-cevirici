@@ -1,5 +1,7 @@
 package com.ceviri.oyun;
 
+import com.android.apksig.ApkSigner;
+
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
