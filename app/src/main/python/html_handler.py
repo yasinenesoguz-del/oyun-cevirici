@@ -47,9 +47,14 @@ def process_html_game(www_dir, translator_fn, progress_cb=None):
         "ks_files": 0,
     }
 
-    def tracked_translator(lines):
+    def tracked_translator(lines, source_file=""):
         stats["text_candidates"] += len(lines)
-        return translator_fn(lines)
+        try:
+            return translator_fn(lines, source_file=source_file)
+        except TypeError as exc:
+            if "unexpected keyword" not in str(exc):
+                raise
+            return translator_fn(lines)
 
     for root, dirs, files in os.walk(www_dir):
         dirs[:] = [
@@ -67,16 +72,16 @@ def process_html_game(www_dir, translator_fn, progress_cb=None):
             if low_name.endswith((".html", ".htm")):
                 stats["files_scanned"] += 1
                 stats["html_files"] += 1
-                _translate_html_file(full_path, tracked_translator)
+                _translate_html_file(full_path, tracked_translator, rel_path)
             elif low_name.endswith(".json"):
                 stats["files_scanned"] += 1
                 stats["json_files"] += 1
-                _translate_rpgmaker_json(full_path, tracked_translator)
+                _translate_rpgmaker_json(full_path, tracked_translator, rel_path)
             elif low_name.endswith(".ks"):
                 has_tyrano = True
                 stats["files_scanned"] += 1
                 stats["ks_files"] += 1
-                _translate_tyrano_ks_file(full_path, tracked_translator)
+                _translate_tyrano_ks_file(full_path, tracked_translator, rel_path)
 
     stats["unique_file_types"] = sum(
         1 for count in (stats["html_files"], stats["json_files"], stats["ks_files"]) if count
@@ -95,7 +100,7 @@ def process_html_game(www_dir, translator_fn, progress_cb=None):
     return "HTML"
 
 
-def _translate_tyrano_ks_file(file_path, translator_fn):
+def _translate_tyrano_ks_file(file_path, translator_fn, source_file=""):
     with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
         lines = f.readlines()
 
@@ -124,7 +129,12 @@ def _translate_tyrano_ks_file(file_path, translator_fn):
             actions.append(("line", idx, line[:len(line) - len(line.lstrip())]))
 
     if to_translate:
-        translated = translator_fn(to_translate)
+        try:
+            translated = translator_fn(to_translate, source_file=source_file)
+        except TypeError as exc:
+            if "unexpected keyword" not in str(exc):
+                raise
+            translated = translator_fn(to_translate)
         for act, tr in zip(actions, translated):
             if act[0] == "choice":
                 _, idx, s, e = act
@@ -138,7 +148,7 @@ def _translate_tyrano_ks_file(file_path, translator_fn):
             f.writelines(lines)
 
 
-def _translate_html_file(file_path, translator_fn):
+def _translate_html_file(file_path, translator_fn, source_file=""):
     with open(file_path, "r", encoding="utf-8", errors="ignore") as f:
         soup = BeautifulSoup(f.read(), "html.parser")
 
@@ -154,14 +164,19 @@ def _translate_html_file(file_path, translator_fn):
             raw_texts.append(txt)
 
     if raw_texts:
-        translated = translator_fn(raw_texts)
+        try:
+            translated = translator_fn(raw_texts, source_file=source_file)
+        except TypeError as exc:
+            if "unexpected keyword" not in str(exc):
+                raise
+            translated = translator_fn(raw_texts)
         for node, tr in zip(text_nodes, translated):
             node.replace_with(tr)
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(str(soup))
 
 
-def _translate_rpgmaker_json(file_path, translator_fn):
+def _translate_rpgmaker_json(file_path, translator_fn, source_file=""):
     try:
         with open(file_path, "r", encoding="utf-8") as f:
             data = json.load(f)
@@ -206,7 +221,12 @@ def _translate_rpgmaker_json(file_path, translator_fn):
     walk(data)
 
     if strings_to_translate:
-        translated = translator_fn(strings_to_translate)
+        try:
+            translated = translator_fn(strings_to_translate, source_file=source_file)
+        except TypeError as exc:
+            if "unexpected keyword" not in str(exc):
+                raise
+            translated = translator_fn(strings_to_translate)
         for setter, tr in zip(setters, translated):
             setter(tr)
         with open(file_path, "w", encoding="utf-8") as f:
