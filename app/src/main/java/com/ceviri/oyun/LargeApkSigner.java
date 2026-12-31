@@ -94,15 +94,48 @@ public final class LargeApkSigner {
 
     private static void build(List<Src> entries, File out, PrivateKey key, X509Certificate cert,
             Progress p) throws IOException, GeneralSecurityException {
+        File parent = out.getAbsoluteFile().getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new IOException("Çıktı klasörü oluşturulamadı: " + parent);
+        }
+        File signed = new File(parent, out.getName() + ".signed.tmp");
         boolean ok = false;
-        try (RandomAccessFile raf = new RandomAccessFile(out, "rw")) {
-            raf.setLength(0);
-            long[] cd = writeAlignedZip(entries, raf, p);   // {offset, size, count}
-            insertSignature(raf, cd[0], cd[1], (int) cd[2], key, cert, p);
-            raf.getFD().sync();
+        try {
+            // Önce mevcut akışlı ZIP32 üreticisiyle içerikleri ve hizalamayı hazırla.
+            try (RandomAccessFile raf = new RandomAccessFile(out, "rw")) {
+                raf.setLength(0);
+                writeAlignedZip(entries, raf, p);
+                raf.getFD().sync();
+            }
+
+            // İmza bloklarını elle oluşturmak yerine Android'in resmî apksig
+            // kütüphanesini kullan. V1 manifesti eski doğrulayıcılarla uyumluluk sağlar;
+            // V2/V3 modern Android sürümleri için etkin kalır.
+            ApkSigner.SignerConfig signerConfig = new ApkSigner.SignerConfig.Builder(
+                    "RedGameTranslate", key, Collections.singletonList(cert)).build();
+            new ApkSigner.Builder(Collections.singletonList(signerConfig))
+                    .setInputApk(out)
+                    .setOutputApk(signed)
+                    .setV1SigningEnabled(true)
+                    .setV2SigningEnabled(true)
+                    .setV3SigningEnabled(true)
+                    .setV4SigningEnabled(false)
+                    .setMinSdkVersion(26)
+                    // writeAlignedZip'in ürettiği 4-byte ve 16-KB hizalamayı koru.
+                    .setAlignmentPreserved(true)
+                    .build()
+                    .sign();
+
+            if (!out.delete()) throw new IOException("İmzasız geçici APK silinemedi.");
+            if (!signed.renameTo(out)) {
+                throw new IOException("İmzalanmış APK hedef konuma taşınamadı.");
+            }
             ok = true;
         } finally {
-            if (!ok) out.delete();
+            if (!ok) {
+                signed.delete();
+                out.delete();
+            }
         }
     }
 
