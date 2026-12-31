@@ -20,6 +20,13 @@ from apk_signer import repack_and_sign_apk
 from translation_safety import snapshot_tree, audit_tree_changes, restore_protected_tokens
 
 COMMON_GAME_TERMS = {
+    "start": "Başla",
+    "master volume": "Genel Ses Düzeyi",
+    "bgm volume": "Müzik Ses Düzeyi",
+    "sound volume": "Efekt Ses Düzeyi",
+    "mute all": "Tüm Sesleri Kapat",
+    "test sound": "Sesi Dene",
+    "reset to default": "Varsayılana Dön",
     "continue": "Devam Et",
     "new game": "Yeni Oyun",
     "load": "Yükle",
@@ -132,6 +139,14 @@ LIBRARY_UI_WORDS = {
     "thanks", "sorry", "wait", "stop", "look", "come", "go", "right", "left"
 }
 
+def meaningful_change(source, target):
+    if not isinstance(target, str) or not target.strip():
+        return False
+    def letters(value):
+        return "".join(ch for ch in value.casefold() if ch.isalnum())
+    return bool(letters(target)) and letters(source) != letters(target)
+
+
 def is_library_player_text(value, allow_single_word=False):
     """Reject resource names, identifiers and code-like strings before translation."""
     if not isinstance(value, str):
@@ -141,18 +156,26 @@ def is_library_player_text(value, allow_single_word=False):
         return False
     if any(ord(ch) < 32 and ch not in "\t\r\n" for ch in text):
         return False
-    if text.casefold().strip(" .!?…") in LIBRARY_UI_WORDS:
+    if text.casefold().strip(" .!?…") in LIBRARY_UI_WORDS or text.casefold() in COMMON_GAME_TERMS:
         return True
+    if not allow_single_word:
+        visible = re.sub(r"\[[^\[\]]+\]|\{[^{}]+\}|%\([^)]+\)[a-zA-Z]", " ", text)
+        if visible != text and visible.strip():
+            return is_library_player_text(visible.strip(), allow_single_word=True)
     if re.search(r"(?i)(?:^|[\s\"'])[\w.-]+\.(?:ttf|otf|woff2?|png|jpe?g|webp|svg|ogg|mp3|wav|mp4|json|xml|css|js|py|rpyc?|apk|dex|so)\b", text):
         return False
     if re.search(r"\b[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*\b", text):
         return False
     if re.search(r"\b[A-Za-z_][A-Za-z0-9]*_[A-Za-z0-9_]+\b", text):
         return False
-    if re.search(r"(?<![A-Za-z])[A-Za-z]+[A-Z][A-Za-z0-9]*(?![A-Za-z])", text):
+    if re.search(r"^(?:stop (?:music|sound)|not [a-z_]+$|group \w+:|_\(|\([\x22\x27]|\w+\d+,\w+|[\x22\x27].*[\x22\x27] in \w+)", text):
+        return False
+    if re.search(r"\b[a-z]+[A-Z][A-Za-z0-9]*\b", text):
         return False
     if any(token in text for token in ("::", "://", "\\", "{%", "%}", "=>", "==", "!=", "&&", "||", "${")):
         return False
+    if re.match(r"^(?:If |For |From |Let['’]s )", text) and not text.endswith(":"):
+        return True
     if re.search(r"(?i)^\s*(?:def|class|function|import|from|return|yield|lambda|var|let|const|if|else|for|while|switch|case|break|continue|init|label|screen|transform|translate|python|jump|call|menu|play|show|hide|image|style|key)\b", text):
         return False
     if re.fullmatch(r"[\d\s\W_]+", text):
@@ -162,7 +185,7 @@ def is_library_player_text(value, allow_single_word=False):
     visible = re.sub(r"\{[^{}]*\}|\[[^\[\]]*\]|%\([^)]+\)[a-zA-Z]", " ", text).strip()
     words = re.findall(r"[A-Za-z_][A-Za-z0-9_']*", visible)
     if len(words) == 1:
-        return bool(allow_single_word)
+        return bool(allow_single_word or (text[0].isupper() and text.endswith((".", "!", "?"))))
     identifiers = [w for w in words if "_" in w or re.search(r"[a-z][A-Z]", w)]
     if len(identifiers) >= max(1, (len(words) + 1) // 2):
         return False
@@ -292,17 +315,15 @@ class TranslationMemoryDB:
                     if (
                         source is None or not isinstance(translated, str)
                         or not translated.strip()
-                        or translated.strip().casefold() == source.strip().casefold()
+                        or not meaningful_change(source, translated)
                     ):
                         continue
                     if source is not None and not _matches_approved_glossary(
                         source, translated, glossary_terms or ()
                     ):
                         continue
-                    if source is not None and (source not in found or approved_only):
-                        # Exact game/model scope always wins over global suggestions.
-                        if source not in found:
-                            found[source] = translated
+                    if source not in found or approved_only:
+                        found[source] = translated
         return found
 
     def save_many(self, pairs, scope=""):
@@ -313,7 +334,7 @@ class TranslationMemoryDB:
             (self._hash(s, scope), s, d, scope, "machine", "translation", now)
             for s, d in pairs.items()
             if is_library_player_text(s) and isinstance(d, str) and d.strip()
-            and d.strip().casefold() != s.strip().casefold()
+            and meaningful_change(s, d)
             and is_library_player_text(d, allow_single_word=True)
         ]
         self.conn.executemany(
@@ -929,7 +950,7 @@ def diagnose_exception(exc):
 
 class TagAndNameProtector:
     def __init__(self, extra_names=None, glossary_terms=None):
-        self.tag_pattern = re.compile(r'(\[[^\[\]]+\]|\{[^{}]+\}|<[^>]+>|\n|\\r|\\t|%%|%\d+\$[sdif]|%[sdif])')
+        self.tag_pattern = re.compile(r'(\[[^\[\]]+\]|\{[^{}]+\}|<[^>]+>|\n|\\r|\\t|%\([^)]+\)[a-zA-Z]|%%|%\d+\$[sdif]|%[sdif])')
         self.extra_names = set(extra_names or [])
         self.glossary_terms = [
             item for item in (glossary_terms or [])
@@ -952,6 +973,8 @@ class TagAndNameProtector:
             text = pat.sub(_rep_glossary, text)
 
         for name in sorted(self.extra_names, key=len, reverse=True):
+            if name not in text:
+                continue
             if len(name) >= 2:
                 pat = re.compile(rf'(?<!\w){re.escape(name)}(?!\w)')
                 def _rep_known(m):
@@ -959,6 +982,8 @@ class TagAndNameProtector:
                     return f" __XTAG{len(tokens)-1}__ "
                 text = pat.sub(_rep_known, text)
 
+        if getattr(self, "structured", False):
+            return text
         word_pat = re.compile(r'(?<=[a-z,;:\s"\'])\b([A-Z][a-z]{2,})\b')
         def _rep_cap(m):
             w = m.group(1)
@@ -1439,7 +1464,9 @@ class OfflineModelManager:
     def translate_lines(self, lines):
         if not self.encoder_path and not self.simple_dict:
             self.load_active_model()
-        if self.encoder_path and self.decoder_path and self.vocab:
+        if self.encoder_path:
+            if not self.decoder_path or not (self.vocab or self._toz_tokenizer is not None):
+                raise RuntimeError("ONNX decoder veya tokenizer hazır değil.")
             return self._run_onnx_translate(lines)
 
         translated = []
@@ -1450,6 +1477,8 @@ class OfflineModelManager:
             else:
                 translated.append(line)
         return translated
+
+
 def _emit_progress(log_cb, pct, title, detail=""):
     if log_cb is None:
         return
@@ -1516,50 +1545,28 @@ def _translate_online_batch_resilient(batch_items, source_lang='en', target_lang
     return results
 
 
-def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google", model_manager=None):
+def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google", model_manager=None, source_files=None, metrics=None):
     if not lines:
         return []
     input_lines = list(lines)
     db_path = os.path.join(os.path.dirname(models_dir), "translation_memory.db")
-    # Keep rejected technical candidates in a separate, inspectable archive.
-    rejected = [line for line in input_lines if not is_library_player_text(line)]
-    if rejected:
+    source_files = source_files or {}
+    records = []
+    patterns = (
+        ("resource_or_file_name", r"(?i)\b[\w.-]+\.(?:ttf|otf|woff2?|png|jpe?g|webp|svg|ogg|mp3|wav|mp4|json|xml|css|js|py|rpyc?|apk|dex|so)\b"),
+        ("property_or_dotted_identifier", r"\b[A-Za-z_]\w*\.[A-Za-z_]\w*\b"),
+        ("snake_case_identifier", r"\b[A-Za-z_]\w*_[A-Za-z0-9_]+\b"),
+        ("dynamic_placeholder", r"\[[^\[\]]+\]|\{[^{}]+\}|%\([^)]+\)[a-zA-Z]"),
+        ("code_statement", r"^(?:def |class |import |init |label |screen |transform |translate |python:|stop music |stop sound |group |not |_\().*"),
+    )
+    for line in input_lines:
+        for reason, pattern in patterns:
+            for snippet in re.findall(pattern, line):
+                records.append(dict(snippet=snippet, context=line,
+                                    source_file=source_files.get(line, ""), reason=reason))
+    if records:
         archive_db = TranslationMemoryDB(db_path)
         try:
-            records = []
-            for candidate in rejected:
-                stripped = str(candidate).strip()
-                if not stripped:
-                    continue
-                if re.search(r"(?i)\\.(?:ttf|otf|woff2?|png|jpe?g|webp|svg|ogg|mp3|wav|mp4|json|xml|css|js|py|rpyc?|apk|dex|so)\\b", stripped):
-                    reason = "resource_or_file_name"
-                elif re.search(r"\\b[A-Za-z_][A-Za-z0-9_]*\\.[A-Za-z_][A-Za-z0-9_]*\\b", stripped):
-                    reason = "property_or_dotted_identifier"
-                elif re.search(r"\\b[A-Za-z_][A-Za-z0-9]*_[A-Za-z0-9_]+\\b", stripped):
-                    reason = "snake_case_identifier"
-                elif re.search(r"(?i)^\\s*(?:def|class|function|import|from|return|init|label|screen|transform|translate|python)\\b", stripped):
-                    reason = "code_statement"
-                else:
-                    reason = None
-                # Do not turn ambiguous ordinary words (for example "color") into
-                # technical records. Archive only identifiable code/resource patterns.
-                if reason:
-                    records.append({
-                        "snippet": stripped,
-                        "context": stripped,
-                        "source_file": "",
-                        "reason": reason
-                    })
-            # Preserve dynamic placeholders separately while keeping their full
-            # dialogue line as context for later matching.
-            for dialogue in input_lines:
-                for token in re.findall(r"\\[[^\\[\\]]+\\]|\\{[^{}]+\\}|%\\([^)]+\\)[a-zA-Z]", str(dialogue)):
-                    records.append({
-                        "snippet": token,
-                        "context": str(dialogue).strip(),
-                        "source_file": "",
-                        "reason": "dynamic_placeholder"
-                    })
             archive_db.save_technical_sources(records)
         finally:
             archive_db.close()
@@ -1594,10 +1601,19 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
         glossary_terms = translation_glossary_get_approved(
             db_path, source_lang, target_lang, scope="global", limit=500
         )
+        # Only known technical identifiers are reusable, never arbitrary prose.
+        identifiers = {
+            row[0] for row in tm_db.conn.execute(
+                "SELECT DISTINCT snippet FROM technical_sources "
+                "WHERE reason IN ('property_or_dotted_identifier','snake_case_identifier','resource_or_file_name') "
+                "ORDER BY updated_at DESC LIMIT 500"
+            ) if re.fullmatch(r"[A-Za-z0-9_-]+[._][A-Za-z0-9_.-]+", row[0])
+        }
         protector = TagAndNameProtector(
-            extra_names=detected_names,
+            extra_names=detected_names | identifiers,
             glossary_terms=glossary_terms
         )
+        protector.structured = bool(source_files)
         unique_lines = list(dict.fromkeys(lines))
         engine_scope = model_name if mode == "offline" and model_name else provider
         cache_scope = f"{mode}:{engine_scope}:source={source_lang}:target={target_lang}"
@@ -1609,6 +1625,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
         )
 
         to_translate = []
+        hits = len(cached_map)
         new_pairs = {}
         curated_pairs = {}
 
@@ -1627,7 +1644,6 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
             ):
                 tr_term = COMMON_GAME_TERMS[low]
                 cached_map[u_line] = tr_term
-                new_pairs[u_line] = tr_term
                 curated_pairs[u_line] = tr_term
                 continue
             to_translate.append(u_line)
@@ -1676,7 +1692,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
 
                     for (orig, _), raw_tr in zip(chunk, raw_list):
                         final_tr = protector.unmask(raw_tr, tokens_map[orig], original=orig)
-                        cached_map[orig] = final_tr
+                        cached_map[orig] = final_tr if meaningful_change(orig, final_tr) else orig
                         new_pairs[orig] = final_tr
 
                     completed += len(chunk)
@@ -1693,7 +1709,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                         pct,
                         f"Yerel AI: {completed} / {total_new} cümle",
                         (
-                            f"Ne Yapılıyor: {completed} yeni cümle gerçekten çevrildi ve hafızaya kaydedildi. "
+                            f"Ne Yapılıyor: {completed} girdi işlendi. "
                             f"Ortalama hız: {rate:.2f} cümle/sn.\n"
                             f"Son Çeviri: \"{sample_tr}\""
                         )
@@ -1711,7 +1727,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                         batch_result = future.result()
                         for orig, raw_tr in batch_result.items():
                             final_tr = protector.unmask(raw_tr, tokens_map[orig], original=orig)
-                            cached_map[orig] = final_tr
+                            cached_map[orig] = final_tr if meaningful_change(orig, final_tr) else orig
                             new_pairs[orig] = final_tr
 
                         completed += len(batch)
@@ -1727,7 +1743,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                             pct,
                             f"Çevrimiçi: {completed} / {total_new} cümle",
                             (
-                                f"Ne Yapılıyor: {completed} yeni cümle çevrildi ve hafızaya kaydedildi. "
+                                f"Ne Yapılıyor: {completed} girdi işlendi. "
                                 f"Ortalama hız: {rate:.2f} cümle/sn.\n"
                                 f"Son Çeviri: \"{sample_tr}\""
                             )
@@ -1736,6 +1752,11 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
         if new_pairs:
             tm_db.save_many(new_pairs, scope=cache_scope)
 
+        if metrics is not None:
+            changed = sum(meaningful_change(x, cached_map.get(x)) for x in to_translate)
+            for key, amount in (("hits", hits), ("fixed", len(curated_pairs)),
+                                ("inferred", changed), ("unchanged", total_new - changed)):
+                metrics[key] = metrics.get(key, 0) + amount
         translated_by_source = {line: cached_map.get(line, line) for line in lines}
         return [translated_by_source.get(line, line) if is_library_player_text(line) else line
                 for line in input_lines]
@@ -1757,7 +1778,7 @@ def test_offline_model(models_dir, model_name=None):
         manager.close()
     if len(result) != 1 or not isinstance(result[0], str) or not result[0].strip():
         raise RuntimeError("Model test başarısız: model boş veya geçersiz çıktı üretti.")
-    if result[0].strip().casefold() == sample.casefold():
+    if not meaningful_change(sample, result[0]):
         raise RuntimeError(
             "Model dosyaları bulundu ancak örnek cümle çevrilmedi. "
             "Tokenizer, model mimarisi veya kaynak/hedef dil eşleşmiyor olabilir."
@@ -1865,6 +1886,13 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             raise ValueError("Seçilen çevrimdışı ONNX modelinin doğrulanmış dil çifti İngilizce → Türkçe. Diğer dil çiftleri için çevrimiçi motor seçin veya o dil çiftine ait bir model yükleyin.")
         if mode == "offline":
             model_manager = OfflineModelManager(models_dir)
+            model_manager.load_active_model(model_name)
+            if model_manager.encoder_path:
+                sample = "Hello, how are you?"
+                probe = model_manager.translate_lines([sample])
+                if len(probe) != 1 or not meaningful_change(sample, probe[0]):
+                    raise ValueError("ONNX çıkarım testi başarısız. Model geçerli bir değişiklik üretmedi.")
+                _emit_progress(log_cb, 1, "ONNX çıkarımı çalıştı", f"{sample} → {probe[0][:100]}")
         if os.path.exists(work_dir):
             shutil.rmtree(work_dir, ignore_errors=True)
         os.makedirs(work_dir, exist_ok=True)
@@ -1916,6 +1944,8 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
 
         translation_stats = {"submitted": 0, "changed": 0}
 
+        origins, metrics = {}, {}
+
         def translator_fn(lines):
             translated = translate_text_list(
                 lines,
@@ -1926,7 +1956,7 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
                 source_lang=source_lang,
                 target_lang=target_lang,
                 provider=provider,
-                model_manager=model_manager,
+                model_manager=model_manager, source_files=origins, metrics=metrics,
             )
             if not isinstance(translated, (list, tuple)) or len(translated) != len(lines):
                 raise RuntimeError(
@@ -1937,7 +1967,7 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             translation_stats["submitted"] += len(lines)
             translation_stats["changed"] += sum(
                 1 for source, target in zip(lines, translated)
-                if target.strip().casefold() != str(source).strip().casefold()
+                if meaningful_change(source, target)
             )
             return list(translated)
 
@@ -1950,6 +1980,7 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
                 "Ne Yapılıyor: assets/x-game altındaki .rpy ve derlenmiş .rpyc senaryo dosyaları açılıyor."
             )
             def report_renpy_filter_stats(stats):
+                origins.update(stats.get("source_files", {}))
                 total_candidates = stats.get("total_candidates", 0)
                 accepted = stats.get("unique_accepted", 0)
                 _emit_progress(
@@ -1966,6 +1997,9 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             renpy_stats = process_renpy_game(
                 renpy_dir, translator_fn, progress_cb=report_renpy_filter_stats
             )
+            if renpy_stats and renpy_stats.get("dialogue_total"):
+                _emit_progress(log_cb, 82, "Ren'Py senaryo kapsamı",
+                               f"{renpy_stats['dialogue_changed']} / {renpy_stats['dialogue_total']} diyalog değişti.")
         elif xp3_present:
             _emit_progress(
                 log_cb,
@@ -2014,6 +2048,10 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
                 "Çeviri motoru hiçbir metni kaynak metinden farklı çevirmedi; imzasız veya değişmemiş APK başarı olarak sunulmayacak."
             )
 
+        if metrics:
+            _emit_progress(log_cb, 82, "Çeviri özeti",
+                           f"Hafıza: {metrics['hits']} • Hazır: {metrics['fixed']} • "
+                           f"Motorla değişen: {metrics['inferred']} • Değişmeyen: {metrics['unchanged']}")
         engine_root = renpy_dir or www_dir or ""
         relative_engine_root = (
             os.path.relpath(engine_root, work_dir).replace(os.sep, "/")
@@ -2061,3 +2099,4 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
     finally:
         if model_manager is not None:
             model_manager.close()
+
