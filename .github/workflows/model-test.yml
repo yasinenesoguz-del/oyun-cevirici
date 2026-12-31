@@ -23,6 +23,8 @@ jobs:
       - run: |
           pip install pillow
           python scale_icon.py
+          python -m pip install numpy==1.26.4 onnx==1.17.0 onnxruntime==1.19.2
+          python scripts/optimize_toz.py
           ./gradlew -PemulatorTest assembleDebug assembleDebugAndroidTest
       - name: Enable hardware acceleration
         run: |

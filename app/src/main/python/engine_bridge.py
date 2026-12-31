@@ -1674,7 +1674,10 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                     manager = OfflineModelManager(models_dir)
                 if not manager.encoder_path and not manager.simple_dict:
                     manager.load_active_model(model_name)
-                chunk_size = 8
+                # Inference is sequential. Report individual completions, batch only disk writes.
+                chunk_size = 1 if manager.encoder_path else 8
+                started_at = time.monotonic()
+                last_report = None
                 completed = 0
 
                 for offset in range(0, len(masked_items), chunk_size):
@@ -1692,11 +1695,15 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                         new_pairs[orig] = final_tr
 
                     completed += len(chunk)
-                    # Persist each completed inference chunk so interruption loses at most this chunk.
-                    tm_db.save_many(new_pairs, scope=cache_scope, source_files=source_files, game=game)
-                    new_pairs.clear()
+                    if completed % 8 == 0 or completed == total_new:
+                        tm_db.save_many(new_pairs, scope=cache_scope, source_files=source_files, game=game)
+                        new_pairs.clear()
 
-                    elapsed = max(0.001, time.monotonic() - started_at)
+                    now = time.monotonic()
+                    if last_report is not None and now - last_report < 0.35 and completed < total_new:
+                        continue
+                    last_report = now
+                    elapsed = max(0.001, now - started_at)
                     rate = completed / elapsed
                     pct = 32 + int((completed / max(1, total_new)) * 50)
                     sample_tr = cached_map[chunk[-1][0]][:55]
@@ -1705,7 +1712,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                         pct,
                         f"Yerel AI: {completed} / {total_new} cümle",
                         (
-                            f"Ne Yapılıyor: {completed} girdi işlendi. "
+                            f"Çeviri %{100 * completed / total_new:.2f} • "
                             f"Ortalama hız: {rate:.2f} cümle/sn.\n"
                             f"Son Çeviri: \"{sample_tr}\""
                         )

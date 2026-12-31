@@ -51,6 +51,7 @@ public final class OnnxGreedy {
                 feed.put("encoder_hidden_states", (OnnxTensor)enc.get(0));
                 if (names.contains("encoder_attention_mask")) feed.put("encoder_attention_mask", attention);
                 else if (names.contains("attention_mask")) feed.put("attention_mask", attention);
+                boolean compact = decoder.getOutputNames().contains("rgt_next_id");
                 long[] output = new long[limit + 1];
                 output[0] = start;
                 for (int n = 1; n <= limit; n++) {
@@ -58,6 +59,13 @@ public final class OnnxGreedy {
                         feed.put(key, prefix);
                         try (OrtSession.Result result = decoder.run(feed)) {
                             OnnxTensor logits = (OnnxTensor)result.get(0);
+                            // Bundled Töz returns one id. Imported decoders still supply full logits.
+                            if (compact) {
+                                long id = logits.getLongBuffer().get(0);
+                                if (id == end) return Arrays.copyOf(output, n);
+                                output[n] = id;
+                                continue;
+                            }
                             long[] shape = logits.getInfo().getShape();
                             int width = Math.toIntExact(shape[shape.length - 1]);
                             FloatBuffer values = logits.getFloatBuffer();
