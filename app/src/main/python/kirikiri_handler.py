@@ -31,46 +31,67 @@ def _read_exact(stream, size, label):
 
 
 def _read_index(stream, file_size):
+    """Read every XP3 index block, including the standard continuation chain."""
     stream.seek(11)
-    raw_offset = _read_exact(stream, 8, "index offset")
-    index_offset = struct.unpack("<Q", raw_offset)[0]
-    if index_offset < 19 or index_offset >= file_size:
+    next_index_offset = struct.unpack("<Q", _read_exact(stream, 8, "index offset"))[0]
+    if next_index_offset < 19 or next_index_offset >= file_size:
         raise XP3FormatError("XP3 index konumu arşiv sınırlarının dışında.")
 
-    stream.seek(index_offset)
-    flag = _read_exact(stream, 1, "index flag")[0]
+    tables = []
+    visited = set()
+    total_index_size = 0
 
-    # Kirikiri Z compatibility pointer block.
-    if flag == 0x80:
-        _table_size, index_offset = struct.unpack("<QQ", _read_exact(stream, 16, "Z index pointer"))
-        if index_offset < 19 or index_offset >= file_size:
-            raise XP3FormatError("XP3 Z index işaretçisi geçersiz.")
-        stream.seek(index_offset)
+    while True:
+        if next_index_offset in visited:
+            raise XP3FormatError("XP3 index devam zincirinde döngü bulundu.")
+        visited.add(next_index_offset)
+        if len(visited) > 1024:
+            raise XP3FormatError("XP3 index devam zinciri çok uzun.")
+
+        stream.seek(next_index_offset)
         flag = _read_exact(stream, 1, "index flag")[0]
+        method = flag & 0x03
+        continue_index = bool(flag & 0x80)
+        if flag & 0x7C:
+            raise XP3FormatError("Bilinmeyen XP3 index bayrakları bulundu.")
+        if method not in (0, 1):
+            raise XP3FormatError("Bilinmeyen XP3 index sıkıştırma yöntemi.")
 
-    if flag & 0x80:
-        raise XP3FormatError("Devam zincirli XP3 index biçimi henüz desteklenmiyor.")
-    if flag & 0x7E:
-        raise XP3FormatError("Bilinmeyen XP3 index bayrakları bulundu.")
+        if method == 1:
+            packed_size, original_size = struct.unpack("<QQ", _read_exact(stream, 16, "compressed index sizes"))
+            if packed_size <= 0 or packed_size > MAX_INDEX_SIZE:
+                raise XP3FormatError("XP3 sıkıştırılmış index boyutu güvenlik sınırını aşıyor.")
+            if original_size <= 0 or original_size > MAX_INDEX_SIZE:
+                raise XP3FormatError("XP3 açılmış index boyutu güvenlik sınırını aşıyor.")
+            if stream.tell() + packed_size > file_size:
+                raise XP3FormatError("XP3 index verisi arşiv sınırlarının dışında.")
+            payload = _read_exact(stream, packed_size, "compressed index payload")
+            try:
+                table = zlib.decompress(payload)
+            except zlib.error as exc:
+                raise XP3FormatError("XP3 index sıkıştırması çözülemedi.") from exc
+        else:
+            original_size = struct.unpack("<Q", _read_exact(stream, 8, "raw index size"))[0]
+            if original_size <= 0 or original_size > MAX_INDEX_SIZE:
+                raise XP3FormatError("XP3 ham index boyutu güvenlik sınırını aşıyor.")
+            if stream.tell() + original_size > file_size:
+                raise XP3FormatError("XP3 ham index verisi arşiv sınırlarının dışında.")
+            table = _read_exact(stream, original_size, "raw index payload")
 
-    packed_size, original_size = struct.unpack("<QQ", _read_exact(stream, 16, "index sizes"))
-    if packed_size <= 0 or packed_size > MAX_INDEX_SIZE or original_size <= 0 or original_size > MAX_INDEX_SIZE:
-        raise XP3FormatError("XP3 index boyutu güvenlik sınırını aşıyor.")
-    if stream.tell() + packed_size > file_size:
-        raise XP3FormatError("XP3 index verisi arşiv sınırlarının dışında.")
-    payload = _read_exact(stream, packed_size, "index payload")
+        if len(table) != original_size:
+            raise XP3FormatError("XP3 index uzunluğu doğrulanamadı.")
+        total_index_size += len(table)
+        if total_index_size > MAX_INDEX_SIZE:
+            raise XP3FormatError("XP3 toplam index boyutu güvenlik sınırını aşıyor.")
+        tables.append(table)
 
-    if flag & 1:
-        try:
-            table = zlib.decompress(payload)
-        except zlib.error as exc:
-            raise XP3FormatError("XP3 index sıkıştırması çözülemedi.") from exc
-    else:
-        table = payload
-    if len(table) != original_size:
-        raise XP3FormatError("XP3 index uzunluğu doğrulanamadı.")
-    return table
+        if not continue_index:
+            break
+        next_index_offset = struct.unpack("<Q", _read_exact(stream, 8, "next index offset"))[0]
+        if next_index_offset < 19 or next_index_offset >= file_size:
+            raise XP3FormatError("XP3 devam index konumu arşiv sınırlarının dışında.")
 
+    return b"".join(tables)
 
 def _parse_file_chunks(table):
     entries = []
@@ -281,10 +302,10 @@ def _make_chunk(tag, payload):
     return tag + struct.pack("<Q", len(payload)) + payload
 
 
-def _build_xp3(entries):
+def _build_xp3(entries, compress_index=True, split_index=False):
     """Build a standard patch.xp3 containing only translated .ks members."""
     data_area = bytearray()
-    index_entries = bytearray()
+    index_entries = []
 
     for name in sorted(entries):
         content = entries[name]
@@ -310,12 +331,32 @@ def _build_xp3(entries):
             + _make_chunk(b"segm", segment)
             + _make_chunk(b"adlr", checksum)
         )
-        index_entries.extend(_make_chunk(b"File", file_payload))
+        index_entries.append(_make_chunk(b"File", file_payload))
 
-    compressed_index = zlib.compress(bytes(index_entries), 9)
+    if split_index and len(index_entries) > 1:
+        midpoint = len(index_entries) // 2
+        tables = [b"".join(index_entries[:midpoint]), b"".join(index_entries[midpoint:])]
+    else:
+        tables = [b"".join(index_entries)]
+
     index_offset = 19 + len(data_area)
-    index_block = b"\x01" + struct.pack("<QQ", len(compressed_index), len(index_entries)) + compressed_index
-    return XP3_MAGIC + struct.pack("<Q", index_offset) + bytes(data_area) + index_block
+    blocks = []
+    for table in tables:
+        if compress_index:
+            packed = zlib.compress(table, 9)
+            block = b"\x01" + struct.pack("<QQ", len(packed), len(table)) + packed
+        else:
+            block = b"\x00" + struct.pack("<Q", len(table)) + table
+        blocks.append(block)
+
+    if len(blocks) > 1:
+        blocks[0] = bytes([blocks[0][0] | 0x80]) + blocks[0][1:]
+        next_offset = index_offset + len(blocks[0]) + 8
+        return (
+            XP3_MAGIC + struct.pack("<Q", index_offset) + bytes(data_area)
+            + blocks[0] + struct.pack("<Q", next_offset) + b"".join(blocks[1:])
+        )
+    return XP3_MAGIC + struct.pack("<Q", index_offset) + bytes(data_area) + blocks[0]
 
 
 def _process_one_archive(xp3_path, translator_fn, patch_map):
