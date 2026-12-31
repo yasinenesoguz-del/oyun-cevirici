@@ -338,14 +338,15 @@ class MainActivity : AppCompatActivity() {
             setPadding(36, 8, 36, 28)
         }
 
+        // Compact brand header: keep the app identity without wasting the first screen.
         headerCard = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(24, 20, 24, 20)
+            setPadding(14, 12, 14, 12)
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 20) }
+            ).apply { setMargins(0, 0, 0, 14) }
         }
 
         val appIconView = ImageView(this).apply {
@@ -353,11 +354,11 @@ class MainActivity : AppCompatActivity() {
             scaleType = ImageView.ScaleType.CENTER_CROP
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = 28f
+                cornerRadius = 14f
             }
             clipToOutline = true
-            layoutParams = LinearLayout.LayoutParams(116, 116).apply {
-                setMargins(0, 0, 24, 0)
+            layoutParams = LinearLayout.LayoutParams(52, 52).apply {
+                setMargins(0, 0, 14, 0)
             }
         }
 
@@ -368,14 +369,16 @@ class MainActivity : AppCompatActivity() {
 
         titleText = TextView(this).apply {
             text = "Red Game Translate"
-            textSize = 19f
+            textSize = 17f
             setTypeface(null, Typeface.BOLD)
+            maxLines = 1
         }
 
         subtitleText = TextView(this).apply {
-            text = "Ren'Py, HTML, RPG Maker & Kirikiri APK Çeviri Stüdyosu"
-            textSize = 12f
-            setPadding(0, 4, 0, 0)
+            text = "APK Oyun Çeviri Stüdyosu"
+            textSize = 11f
+            maxLines = 1
+            setPadding(0, 3, 0, 0)
         }
 
         titleCol.addView(titleText)
