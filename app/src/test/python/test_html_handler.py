@@ -7,6 +7,16 @@ from html_handler import process_html_game
 
 
 class HtmlEngineTests(unittest.TestCase):
+    def test_json_only_visual_novel_is_identified(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "scene.json"), "w", encoding="utf-8") as f:
+                json.dump(
+                    {"message": "A new story begins.", "title": "The Last Journey"},
+                    f,
+                )
+            engine = process_html_game(root, lambda lines: ["TR:" + line for line in lines])
+            self.assertEqual(engine, "JSON tabanlı görsel roman")
+
     def test_html_json_and_tyrano_text_are_processed_with_stats(self):
         with tempfile.TemporaryDirectory() as root:
             os.makedirs(os.path.join(root, "node_modules"), exist_ok=True)
