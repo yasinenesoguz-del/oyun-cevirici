@@ -275,6 +275,9 @@ class OfflineModelManager:
         self.decoder_start_id = 58100
         self.unk_id = 1
         self.max_piece_len = 16
+        self._ort_env = None
+        self._encoder_session = None
+        self._decoder_session = None
 
     def import_model_zip(self, zip_path):
         """Safely extract and structurally validate a model package before activating it."""
@@ -353,6 +356,7 @@ class OfflineModelManager:
 
     def load_active_model(self, model_name=None):
         """Load exactly one model directory; never mix vocabularies from different models."""
+        self.close()
         self.vocab.clear()
         self.id_to_token.clear()
         self.simple_dict.clear()
@@ -491,9 +495,19 @@ class OfflineModelManager:
         OnnxTensor = jclass("ai.onnxruntime.OnnxTensor")
         LongBuffer = jclass("java.nio.LongBuffer")
 
-        env = OrtEnvironment.getEnvironment()
-        enc_session = env.createSession(self.encoder_path)
-        dec_session = env.createSession(self.decoder_path)
+        if self._ort_env is None:
+            self._ort_env = OrtEnvironment.getEnvironment()
+        env = self._ort_env
+        if self._encoder_session is None:
+            self._encoder_session = env.createSession(self.encoder_path)
+        if self._decoder_session is None:
+            try:
+                self._decoder_session = env.createSession(self.decoder_path)
+            except Exception:
+                self.close()
+                raise
+        enc_session = self._encoder_session
+        dec_session = self._decoder_session
 
         results = []
         try:
@@ -544,10 +558,26 @@ class OfflineModelManager:
                 decoded = self._decode_ids(generated)
                 results.append(decoded if decoded else line)
         finally:
-            enc_session.close()
-            dec_session.close()
+            # Sessions are reused across translation chunks; tensors/results are released per line.
 
         return results
+
+    def close(self):
+        for session_name in ("_decoder_session", "_encoder_session"):
+            session = getattr(self, session_name, None)
+            if session is not None:
+                try:
+                    session.close()
+                except Exception:
+                    pass
+                setattr(self, session_name, None)
+        self._ort_env = None
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def translate_lines(self, lines):
         if not self.encoder_path and not self.simple_dict:
@@ -741,7 +771,10 @@ def test_offline_model(models_dir, model_name=None):
     manager = OfflineModelManager(models_dir)
     loaded_root = manager.load_active_model(model_name)
     sample = "Hello, how are you?"
-    result = manager.translate_lines([sample])
+    try:
+        result = manager.translate_lines([sample])
+    finally:
+        manager.close()
     if len(result) != 1 or not isinstance(result[0], str) or not result[0].strip():
         raise RuntimeError("Model test başarısız: model boş veya geçersiz çıktı üretti.")
     if result[0].strip().casefold() == sample.casefold():
