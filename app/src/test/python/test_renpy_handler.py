@@ -44,7 +44,7 @@ class RenPyFilterTests(unittest.TestCase):
             protocol=4,
         )
         compressed = zlib.compress(payload)
-        start = 22
+        start = 34
         header = (
             b"RENPY RPC2"
             + struct.pack("<III", 1, start, len(compressed))
