@@ -4,7 +4,7 @@ on:
   push:
     branches: [ "main" ]
   pull_request:
-    branches: [ "main" ]
+    branches: [ "main", "perf/offline-translation-throughput" ]
   workflow_dispatch:
 
 concurrency:
