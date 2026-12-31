@@ -225,7 +225,7 @@ def diagnose_exception(exc):
 
 class TagAndNameProtector:
     def __init__(self, extra_names=None):
-        self.tag_pattern = re.compile(r'(\[[^\[\]]+\]|\{[^{}]+\}|<[^>]+>|\\n|\\r|\\t|%%|%\\d+\\$[sdif]|%[sdif])')
+        self.tag_pattern = re.compile(r'(\[[^\[\]]+\]|\{[^{}]+\}|<[^>]+>|\\n|\\r|\\t|%%|%\d+\$[sdif]|%[sdif])')
         self.extra_names = set(extra_names or [])
 
     def _mask_proper_nouns(self, text, tokens):
