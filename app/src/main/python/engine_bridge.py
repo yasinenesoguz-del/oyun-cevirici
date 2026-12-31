@@ -849,7 +849,7 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
         )
         www_dir = _find_engine_root(
             work_dir,
-            ("assets/www", "www", "assets/html", "html", "game/www", "assets/data", "game/data"),
+            ("assets/www", "www", "assets/html", "html", "game/www", "assets/data", "game/data", "assets/game", "game"),
             (".html", ".htm", ".ks", ".json"),
         )
 
