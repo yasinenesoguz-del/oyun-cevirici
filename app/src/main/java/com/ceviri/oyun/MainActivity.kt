@@ -683,9 +683,13 @@ class MainActivity : AppCompatActivity() {
             "LOW_SPACE" -> "🧹 GEÇİCİ DOSYALARI TEMİZLE VE TEKRAR DENE"
             "NET_ERR" -> "🔄 KAYDEDİLEN ÇEVİRİLERİ KORU VE TEKRAR DENE"
             "SIGN_ERR" -> "🔏 64-BİT V2 İLE YENİDEN İMZALA"
-            "ARCHIVE_ERR" -> "📂 APK DOSYASINI YENİDEN SEÇ"
+            "ARCHIVE_ERR", "STORAGE_COPY" -> "📂 APK DOSYASINI YENİDEN SEÇ"
+            "MODEL_IMPORT" -> "🧠 MODEL ZIP DOSYASINI YENİDEN SEÇ"
             "ENGINE_ERR" -> "ℹ DESTEKLENEN MOTOR BİLGİSİNİ GÖR"
             else -> "🔧 TEMİZ ÇALIŞMA ALANIYLA TEKRAR DENE"
+        }
+        if (::diagnosticsSummaryText.isInitialized) {
+            diagnosticsSummaryText.text = "$title\\n\\n$detail"
         }
         errorSolverCard.visibility = View.VISIBLE
     }
@@ -719,6 +723,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        if (lastErrorCode == "MODEL_IMPORT") {
+            importModelLauncher.launch("application/zip")
+            return
+        }
+        if (lastErrorCode == "STORAGE_COPY") {
+            selectedApkFile = null
+            btnStart.isEnabled = false
+            pickApkLauncher.launch("application/vnd.android.package-archive")
+            return
+        }
         if (lastErrorCode == "ARCHIVE_ERR") {
             selectedApkFile = null
             btnStart.isEnabled = false
