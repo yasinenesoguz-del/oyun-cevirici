@@ -29,6 +29,23 @@ def _read_exact(stream, size, label):
         raise XP3FormatError("XP3 arşivi eksik veya bozuk: " + label)
     return data
 
+def _bounded_zlib_decompress(payload, expected_size, label):
+    """Decompress no more than the size declared by the XP3 index."""
+    decoder = zlib.decompressobj()
+    try:
+        result = decoder.decompress(payload, expected_size + 1)
+    except zlib.error as exc:
+        raise XP3FormatError(label + " zlib verisi bozuk.") from exc
+    if (
+        len(result) != expected_size
+        or len(result) > expected_size
+        or decoder.unconsumed_tail
+        or decoder.unused_data
+        or not decoder.eof
+    ):
+        raise XP3FormatError(label + " açılmış boyutu doğrulanamadı.")
+    return result
+
 
 def _read_index(stream, file_size):
     """Read every XP3 index block, including the standard continuation chain."""
@@ -66,10 +83,7 @@ def _read_index(stream, file_size):
             if stream.tell() + packed_size > file_size:
                 raise XP3FormatError("XP3 index verisi arşiv sınırlarının dışında.")
             payload = _read_exact(stream, packed_size, "compressed index payload")
-            try:
-                table = zlib.decompress(payload)
-            except zlib.error as exc:
-                raise XP3FormatError("XP3 index sıkıştırması çözülemedi.") from exc
+            table = _bounded_zlib_decompress(payload, original_size, "XP3 index")
         else:
             original_size = struct.unpack("<Q", _read_exact(stream, 8, "raw index size"))[0]
             if original_size <= 0 or original_size > MAX_INDEX_SIZE:
@@ -200,10 +214,7 @@ def _read_entry(stream, file_size, entry):
         if method == 0:
             decoded = payload
         elif method == 1:
-            try:
-                decoded = zlib.decompress(payload)
-            except zlib.error as exc:
-                raise XP3FormatError("XP3 script segmentinin zlib verisi bozuk.") from exc
+            decoded = _bounded_zlib_decompress(payload, original_size, "XP3 script segmenti")
         else:
             raise XP3FormatError("XP3 script segmentinde desteklenmeyen sıkıştırma yöntemi.")
         if len(decoded) != original_size:
@@ -359,6 +370,14 @@ def _build_xp3(entries, compress_index=True, split_index=False):
     return XP3_MAGIC + struct.pack("<Q", index_offset) + bytes(data_area) + blocks[0]
 
 
+def _looks_like_kag_script(text):
+    """Reject arbitrary or encrypted-looking text blobs without KAG structure."""
+    return re.search(
+        r"(?m)^\\s*(?:\\*[A-Za-z0-9_.-]+(?:\\s|$)|@[A-Za-z][A-Za-z0-9_.-]*(?:\\s|$)|\\[[A-Za-z][^\\]\\r\\n]*\\])",
+        text,
+    ) is not None
+
+
 def _process_one_archive(xp3_path, translator_fn, patch_map):
     file_size = os.path.getsize(xp3_path)
     with open(xp3_path, "rb") as stream:
@@ -378,6 +397,8 @@ def _process_one_archive(xp3_path, translator_fn, patch_map):
             if script_total > MAX_TOTAL_SCRIPT_SIZE:
                 raise XP3FormatError("XP3 script toplamı güvenlik boyut sınırını aşıyor.")
             text, encoding = _decode_script(data)
+            if not _looks_like_kag_script(text):
+                continue
             translated_text = _translate_kag_script_text(text, translator_fn)
             if translated_text != text:
                 relative = name.replace("\\", "/")
