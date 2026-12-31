@@ -200,8 +200,8 @@ class MainActivity : AppCompatActivity() {
                     zipFile.delete()
 
                     runOnUiThread {
-                        updateProgress(100, "Çevrimdışı model başarıyla kuruldu!", "Ne Yapılıyor: Yapay zeka modeli kuruldu ve kullanıma hazır.")
-                        appendLog("[BAŞARILI] Çevrimdışı yapay zeka modeli doğrulandı ve kuruldu.")
+                        updateProgress(72, "Model paketi içe aktarıldı — gerçek test bekliyor", "Ne Yapılıyor: Dosya yapısı kontrol edildi. Modelin gerçekten çeviri yaptığı, Modeller sekmesindeki test tamamlanana kadar doğrulanmış sayılmayacak.")
+                        appendLog("[MODEL] Paket içe aktarıldı. Gerçek çeviri testi henüz yapılmadı.")
                         refreshInstalledModelsList()
                     }
                 } catch (e: Exception) {
@@ -762,7 +762,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         modelsDescText = TextView(this).apply {
-            text = "İnternetsiz çeviri için ONNX formatındaki OPUS-MT .zip paketlerini içe aktarın ve yönetin."
+            text = "Model paketini içe aktarın, seçin ve gerçek İngilizce → Türkçe örnek çeviriyle test edin. Dosyaların bulunması tek başına çalıştığını kanıtlamaz."
             textSize = 12f
             setPadding(0, 6, 0, 14)
         }
