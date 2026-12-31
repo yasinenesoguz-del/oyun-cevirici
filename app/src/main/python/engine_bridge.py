@@ -725,126 +725,150 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
 
     db_path = os.path.join(os.path.dirname(models_dir), "translation_memory.db")
     tm_db = TranslationMemoryDB(db_path)
+    manager = None
+    started_at = time.monotonic()
 
-    _emit_progress(
-        log_cb,
-        29,
-        "Karakter isimleri ve kod etiketleri taranıyor...",
-        f"Ne Yapılıyor: {len(lines)} satır içindeki özel karakter adları ve oyun içi değişkenler korunuyor."
-    )
+    try:
+        _emit_progress(
+            log_cb,
+            29,
+            "Karakter isimleri ve kod etiketleri taranıyor...",
+            f"Ne Yapılıyor: {len(lines)} satır içindeki özel karakter adları ve oyun içi değişkenler korunuyor."
+        )
 
-    detected_names = set()
-    for ln in lines:
-        for m in re.findall(r'Character\s*\(\s*["\']([A-Z][a-zA-Z0-9_-]{1,20})["\']', ln):
-            detected_names.add(m)
+        detected_names = set()
+        for ln in lines:
+            for match in re.findall(r'Character\\s*\\(\\s*["\\']([A-Z][a-zA-Z0-9_-]{1,20})["\\']', ln):
+                detected_names.add(match)
 
-    protector = TagAndNameProtector(extra_names=detected_names)
-    unique_lines = list(dict.fromkeys(lines))
-    engine_scope = model_name if mode == "offline" and model_name else provider
-    cache_scope = f"{mode}:{engine_scope}:source={source_lang}:target={target_lang}"
-    cached_map = tm_db.get_many(unique_lines, scope=cache_scope)
+        protector = TagAndNameProtector(extra_names=detected_names)
+        unique_lines = list(dict.fromkeys(lines))
+        engine_scope = model_name if mode == "offline" and model_name else provider
+        cache_scope = f"{mode}:{engine_scope}:source={source_lang}:target={target_lang}"
+        cached_map = tm_db.get_many(unique_lines, scope=cache_scope)
 
-    to_translate = []
-    new_pairs = {}
+        to_translate = []
+        new_pairs = {}
 
-    for u_line in unique_lines:
-        if u_line in cached_map:
-            continue
-        stripped = u_line.strip()
-        if not stripped:
-            cached_map[u_line] = u_line
-            continue
-        low = stripped.lower()
-        if source_lang == "en" and target_lang == "tr" and low in COMMON_GAME_TERMS:
-            tr_term = COMMON_GAME_TERMS[low]
-            cached_map[u_line] = tr_term
-            new_pairs[u_line] = tr_term
-            continue
-        to_translate.append(u_line)
+        for u_line in unique_lines:
+            if u_line in cached_map:
+                continue
+            stripped = u_line.strip()
+            if not stripped:
+                cached_map[u_line] = u_line
+                continue
+            low = stripped.lower()
+            if source_lang == "en" and target_lang == "tr" and low in COMMON_GAME_TERMS:
+                tr_term = COMMON_GAME_TERMS[low]
+                cached_map[u_line] = tr_term
+                new_pairs[u_line] = tr_term
+                continue
+            to_translate.append(u_line)
 
-    total_new = len(to_translate)
-    cached_count = len(unique_lines) - total_new
-    _emit_progress(
-        log_cb,
-        31,
-        f"Metin havuzu hazırlandı ({total_new} yeni cümle)",
-        f"Ne Yapılıyor: {cached_count} kalıp/önceki çeviri hafızadan çekildi; {total_new} yeni cümle çeviri kuyruğuna alındı."
-    )
-    if to_translate:
-        masked_items = []
-        tokens_map = {}
-        for orig in to_translate:
-            m_text, toks = protector.mask(orig)
-            masked_items.append((orig, m_text))
-            tokens_map[orig] = toks
+        total_new = len(to_translate)
+        cached_count = len(unique_lines) - total_new
+        _emit_progress(
+            log_cb,
+            31,
+            f"Metin havuzu hazırlandı ({total_new} yeni cümle)",
+            f"Ne Yapılıyor: {cached_count} kalıp/önceki çeviri hafızadan alındı; {total_new} benzersiz cümle gerçekten çevrilecek."
+        )
 
-        if mode == "offline":
-            _emit_progress(
-                log_cb,
-                32,
-                "Çevrimdışı yapay zeka beyni belleğe yükleniyor...",
-                "Ne Yapılıyor: ONNX encoder/decoder ağı ve Türkçe sözlük tabloları hazırlanıyor."
-            )
-            manager = OfflineModelManager(models_dir)
-            manager.load_active_model(model_name)
-            chunk_size = 8
-            completed = 0
-            for i in range(0, len(masked_items), chunk_size):
-                chunk = masked_items[i:i + chunk_size]
-                raw_list = manager.translate_lines([m for _, m in chunk])
-                if len(raw_list) != len(chunk):
-                    raise RuntimeError(
-                        f"Çevrimdışı model {len(chunk)} girdi için {len(raw_list)} çıktı üretti."
-                    )
+        if to_translate:
+            masked_items = []
+            tokens_map = {}
+            for orig in to_translate:
+                masked, tokens = protector.mask(orig)
+                masked_items.append((orig, masked))
+                tokens_map[orig] = tokens
 
-                for (orig, _), raw_tr in zip(chunk, raw_list):
-                    final_tr = protector.unmask(raw_tr, tokens_map[orig], original=orig)
-                    cached_map[orig] = final_tr
-                    new_pairs[orig] = final_tr
-
-                completed += len(chunk)
-                tm_db.save_many(new_pairs, scope=cache_scope)
-                new_pairs.clear()
-                pct = 32 + int((completed / max(1, total_new)) * 50)
-                sample_tr = cached_map[chunk[-1][0]][:55]
+            if mode == "offline":
                 _emit_progress(
                     log_cb,
-                    pct,
-                    f"Yerel AI Çeviriyor: {completed} / {total_new}",
-                    f"Ne Yapılıyor: Cihaz işlemcisinde nöral çeviri yapılıyor ve SQLite'a kaydediliyor.\nSon Çeviri: \"{sample_tr}\""
+                    32,
+                    "Çevrimdışı yapay zekâ modeli yükleniyor...",
+                    "Ne Yapılıyor: ONNX encoder/decoder oturumları hazırlanıyor; modelin gerçek çıkarım süresi ölçülüyor."
                 )
-            manager.close()
-        else:
-            batches = [masked_items[i:i + 25] for i in range(0, len(masked_items), 25)]
-            completed = 0
-            with ThreadPoolExecutor(max_workers=(3 if provider == "mymemory" else 5)) as pool:
-                futures = {pool.submit(_translate_online_batch_resilient, b, source_lang, target_lang, provider): b for b in batches}
-                for fut in as_completed(futures):
-                    batch = futures[fut]
-                    batch_res = fut.result()
-                    for orig, raw_tr in batch_res.items():
+                manager = OfflineModelManager(models_dir)
+                manager.load_active_model(model_name)
+                chunk_size = 8
+                completed = 0
+
+                for offset in range(0, len(masked_items), chunk_size):
+                    chunk = masked_items[offset:offset + chunk_size]
+                    raw_list = manager.translate_lines([masked for _, masked in chunk])
+                    if len(raw_list) != len(chunk):
+                        raise RuntimeError(
+                            f"Çevrimdışı model {len(chunk)} girdi için {len(raw_list)} çıktı üretti."
+                        )
+
+                    for (orig, _), raw_tr in zip(chunk, raw_list):
                         final_tr = protector.unmask(raw_tr, tokens_map[orig], original=orig)
                         cached_map[orig] = final_tr
                         new_pairs[orig] = final_tr
 
-                    completed += len(batch)
-                    # Commit each completed batch so a later network error never loses prior work.
+                    completed += len(chunk)
+                    # Persist each completed inference chunk so interruption loses at most this chunk.
                     tm_db.save_many(new_pairs, scope=cache_scope)
                     new_pairs.clear()
 
+                    elapsed = max(0.001, time.monotonic() - started_at)
+                    rate = completed / elapsed
                     pct = 32 + int((completed / max(1, total_new)) * 50)
-                    sample_tr = cached_map.get(batch[-1][0], "")[:55]
+                    sample_tr = cached_map[chunk[-1][0]][:55]
                     _emit_progress(
                         log_cb,
                         pct,
-                        f"Çevrimiçi Çevriliyor: {completed} / {total_new}",
-                        f"Ne Yapılıyor: 5 paralel kanal ile cümleler çevrilip etiketler geri yerleştiriliyor.\nSon Çeviri: \"{sample_tr}\""
+                        f"Yerel AI: {completed} / {total_new} cümle",
+                        (
+                            f"Ne Yapılıyor: {completed} yeni cümle gerçekten çevrildi ve hafızaya kaydedildi. "
+                            f"Ortalama hız: {rate:.2f} cümle/sn.\n"
+                            f"Son Çeviri: \"{sample_tr}\""
+                        )
                     )
+            else:
+                batches = [masked_items[i:i + 25] for i in range(0, len(masked_items), 25)]
+                completed = 0
+                with ThreadPoolExecutor(max_workers=(3 if provider == "mymemory" else 5)) as pool:
+                    futures = {
+                        pool.submit(_translate_online_batch_resilient, batch, source_lang, target_lang, provider): batch
+                        for batch in batches
+                    }
+                    for future in as_completed(futures):
+                        batch = futures[future]
+                        batch_result = future.result()
+                        for orig, raw_tr in batch_result.items():
+                            final_tr = protector.unmask(raw_tr, tokens_map[orig], original=orig)
+                            cached_map[orig] = final_tr
+                            new_pairs[orig] = final_tr
 
-        tm_db.save_many(new_pairs, scope=cache_scope)
+                        completed += len(batch)
+                        tm_db.save_many(new_pairs, scope=cache_scope)
+                        new_pairs.clear()
 
-    tm_db.close()
-    return [cached_map.get(ln, ln) for ln in lines]
+                        elapsed = max(0.001, time.monotonic() - started_at)
+                        rate = completed / elapsed
+                        pct = 32 + int((completed / max(1, total_new)) * 50)
+                        sample_tr = cached_map.get(batch[-1][0], "")[:55]
+                        _emit_progress(
+                            log_cb,
+                            pct,
+                            f"Çevrimiçi: {completed} / {total_new} cümle",
+                            (
+                                f"Ne Yapılıyor: {completed} yeni cümle çevrildi ve hafızaya kaydedildi. "
+                                f"Ortalama hız: {rate:.2f} cümle/sn.\n"
+                                f"Son Çeviri: \"{sample_tr}\""
+                            )
+                        )
+
+        if new_pairs:
+            tm_db.save_many(new_pairs, scope=cache_scope)
+
+        return [cached_map.get(line, line) for line in lines]
+    finally:
+        if manager is not None:
+            manager.close()
+        tm_db.close()
 
 
 
