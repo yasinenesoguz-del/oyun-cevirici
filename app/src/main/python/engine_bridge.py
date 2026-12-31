@@ -125,6 +125,17 @@ class TranslationMemoryDB:
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS translations (src_hash TEXT PRIMARY KEY, src TEXT, dst TEXT)"
         )
+        columns = {row[1] for row in self.conn.execute("PRAGMA table_info(translations)").fetchall()}
+        migrations = {
+            "scope": "ALTER TABLE translations ADD COLUMN scope TEXT NOT NULL DEFAULT ''",
+            "status": "ALTER TABLE translations ADD COLUMN status TEXT NOT NULL DEFAULT 'legacy'",
+            "origin": "ALTER TABLE translations ADD COLUMN origin TEXT NOT NULL DEFAULT 'legacy'",
+            "updated_at": "ALTER TABLE translations ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
+        }
+        for column, statement in migrations.items():
+            if column not in columns:
+                self.conn.execute(statement)
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_translations_updated ON translations(updated_at DESC)")
         self.conn.commit()
 
     def _hash(self, text, scope=""):
@@ -132,34 +143,54 @@ class TranslationMemoryDB:
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def get_many(self, texts, scope=""):
-        """Fetch cache hits in bounded SQL batches instead of one query per sentence."""
+        """Fetch exact-scope hits plus explicitly approved language-pair global entries."""
         found = {}
         hash_to_text = {}
+        exact_hashes = []
+        global_hashes = []
+        pair_match = re.search(r":source=([^:]+):target=([^:]+)", scope)
+        global_scope = (
+            f"library:global:source={pair_match.group(1)}:target={pair_match.group(2)}"
+            if pair_match else ""
+        )
         for text in texts:
             digest = self._hash(text, scope)
             hash_to_text[digest] = text
+            exact_hashes.append(digest)
+            if global_scope:
+                global_hashes.append(self._hash(text, global_scope))
 
-        hashes = list(hash_to_text)
-        # Stay below SQLite's conservative 999-variable limit on older Android builds.
-        for offset in range(0, len(hashes), 400):
-            batch = hashes[offset:offset + 400]
-            placeholders = ",".join("?" for _ in batch)
-            rows = self.conn.execute(
-                f"SELECT src_hash, dst FROM translations WHERE src_hash IN ({placeholders})",
-                batch,
-            ).fetchall()
-            for digest, translated in rows:
-                source = hash_to_text.get(digest)
-                if source is not None:
-                    found[source] = translated
+        # Keep each IN query below SQLite's conservative 999-variable limit.
+        for hashes, approved_only in ((exact_hashes, False), (global_hashes, True)):
+            for offset in range(0, len(hashes), 400):
+                batch = hashes[offset:offset + 400]
+                if not batch:
+                    continue
+                placeholders = ",".join("?" for _ in batch)
+                sql = f"SELECT src_hash, dst FROM translations WHERE src_hash IN ({placeholders})"
+                if approved_only:
+                    sql += " AND status='approved'"
+                rows = self.conn.execute(sql, batch).fetchall()
+                for digest, translated in rows:
+                    source = hash_to_text.get(digest)
+                    if source is not None and (source not in found or approved_only):
+                        # Exact game/model scope always wins over global suggestions.
+                        if source not in found:
+                            found[source] = translated
         return found
 
     def save_many(self, pairs, scope=""):
         if not pairs:
             return
-        rows = [(self._hash(s, scope), s, d) for s, d in pairs.items() if s and d]
+        now = int(time.time())
+        rows = [
+            (self._hash(s, scope), s, d, scope, "machine", "translation", now)
+            for s, d in pairs.items() if s and d
+        ]
         self.conn.executemany(
-            "INSERT OR REPLACE INTO translations (src_hash, src, dst) VALUES (?, ?, ?)",
+            """INSERT OR REPLACE INTO translations
+               (src_hash, src, dst, scope, status, origin, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
             rows
         )
         self.conn.commit()
@@ -169,6 +200,90 @@ class TranslationMemoryDB:
             self.conn.close()
         except Exception:
             pass
+
+def translation_library_list_json(db_path, query="", status_filter="all", limit=250):
+    """Return a bounded, searchable view of the existing translation-memory database."""
+    db = TranslationMemoryDB(db_path)
+    try:
+        limit = max(1, min(int(limit), 500))
+        query = str(query or "").strip()
+        status_filter = str(status_filter or "all")
+        where = []
+        args = []
+        if query:
+            where.append("(src LIKE ? OR dst LIKE ?)")
+            args.extend([f"%{query}%", f"%{query}%"])
+        if status_filter in ("approved", "machine", "legacy"):
+            where.append("status=?")
+            args.append(status_filter)
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        total = db.conn.execute("SELECT COUNT(*) FROM translations").fetchone()[0]
+        approved = db.conn.execute("SELECT COUNT(*) FROM translations WHERE status='approved'").fetchone()[0]
+        machine = db.conn.execute("SELECT COUNT(*) FROM translations WHERE status='machine'").fetchone()[0]
+        legacy = db.conn.execute("SELECT COUNT(*) FROM translations WHERE status='legacy'").fetchone()[0]
+        rows = db.conn.execute(
+            "SELECT src_hash, src, dst, scope, status, origin, updated_at FROM translations"
+            + clause + " ORDER BY updated_at DESC, src COLLATE NOCASE LIMIT ?",
+            args + [limit]
+        ).fetchall()
+        payload = {
+            "total": total, "approved": approved, "machine": machine, "legacy": legacy,
+            "entries": [
+                {"hash": row[0], "source": row[1] or "", "translation": row[2] or "",
+                 "scope": row[3] or "", "status": row[4] or "legacy",
+                 "origin": row[5] or "legacy", "updated_at": int(row[6] or 0)}
+                for row in rows
+            ]
+        }
+        return json.dumps(payload, ensure_ascii=False)
+    finally:
+        db.close()
+
+
+def translation_library_update(db_path, src_hash, translated, approved=True):
+    """Edit one exact entry; approved entries also become reusable across games for the same language pair."""
+    translated = str(translated or "").strip()
+    if not translated:
+        raise ValueError("Çeviri boş bırakılamaz.")
+    db = TranslationMemoryDB(db_path)
+    try:
+        row = db.conn.execute(
+            "SELECT src, scope FROM translations WHERE src_hash=?", (str(src_hash),)
+        ).fetchone()
+        if row is None:
+            return False
+        source, scope = row
+        status = "approved" if approved else "machine"
+        now = int(time.time())
+        db.conn.execute(
+            "UPDATE translations SET dst=?, status=?, origin='user', updated_at=? WHERE src_hash=?",
+            (translated, status, now, str(src_hash))
+        )
+        pair_match = re.search(r":source=([^:]+):target=([^:]+)", scope or "")
+        if approved and pair_match:
+            global_scope = f"library:global:source={pair_match.group(1)}:target={pair_match.group(2)}"
+            db.conn.execute(
+                """INSERT OR REPLACE INTO translations
+                   (src_hash, src, dst, scope, status, origin, updated_at)
+                   VALUES (?, ?, ?, ?, 'approved', 'user', ?)""",
+                (db._hash(source, global_scope), source, translated, global_scope, now)
+            )
+        db.conn.commit()
+        return True
+    finally:
+        db.close()
+
+
+def translation_library_delete(db_path, src_hash):
+    db = TranslationMemoryDB(db_path)
+    try:
+        cur = db.conn.execute("DELETE FROM translations WHERE src_hash=?", (str(src_hash),))
+        db.conn.commit()
+        return cur.rowcount > 0
+    finally:
+        db.close()
+
+
 def diagnose_exception(exc):
     raw = str(exc)
     err_type = type(exc).__name__
