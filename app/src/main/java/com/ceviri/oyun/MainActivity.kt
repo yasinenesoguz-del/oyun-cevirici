@@ -23,6 +23,7 @@ import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
+import com.android.apksig.ApkVerifier
 import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
@@ -1812,6 +1813,9 @@ class MainActivity : AppCompatActivity() {
 
                 val storedMarker = File(rawOutput.absolutePath + ".stored.txt")
                 signWorkDir(File(workDir), storedMarker, finalSignedApk)
+                updateProgress(96, "APK doğrulanıyor...", "Ne Yapılıyor: Android paket yapısı ve V2/V3 dijital imzası kontrol ediliyor.")
+                verifyBuiltApk(finalSignedApk)
+                appendLog("[APK] Paket yapısı ve dijital imza doğrulandı.")
                 File(workDir).deleteRecursively()
                 storedMarker.delete()
                 lastBuiltApkFile = finalSignedApk
@@ -2001,6 +2005,25 @@ class MainActivity : AppCompatActivity() {
             }
         } catch (e: Exception) {
             throw RuntimeException("[HATA TÜRÜ: APK İmzalama Hatası]\n• SEBEP: ${e.message}", e)
+        }
+    }
+
+    private fun verifyBuiltApk(apk: File) {
+        if (!apk.isFile || apk.length() < 1024L) {
+            throw IllegalStateException("Derlenen APK eksik veya beklenenden küçük.")
+        }
+        if (apk.length() >= 0xFFFFFFFFL) {
+            throw IllegalStateException("APK ZIP32 boyut sınırını aşıyor; paket oluşturulamadı.")
+        }
+        java.util.zip.ZipFile(apk).use { zip ->
+            if (zip.getEntry("AndroidManifest.xml") == null) {
+                throw IllegalStateException("Derlenen APK içinde AndroidManifest.xml bulunamadı.")
+            }
+        }
+        val verification = ApkVerifier.Builder(apk).build().verify()
+        if (!verification.isVerified) {
+            val reasons = verification.errors.joinToString(" | ") { it.toString() }
+            throw IllegalStateException("APK imza doğrulaması başarısız: $reasons")
         }
     }
 
