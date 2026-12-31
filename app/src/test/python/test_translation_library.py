@@ -56,6 +56,22 @@ class TranslationLibraryTests(unittest.TestCase):
         self.assertEqual(payload["entries"][0]["translation"], "Selam")
         self.assertEqual(payload["approved"], 1)
 
+    def test_legacy_entry_cannot_be_promoted_without_language_scope(self):
+        db = TranslationMemoryDB(self.db_path)
+        db.conn.execute(
+            "INSERT INTO translations (src_hash, src, dst) VALUES (?, ?, ?)",
+            ("legacy-hash", "Right", "Doğru")
+        )
+        db.conn.commit()
+        db.close()
+
+        self.assertTrue(
+            translation_library_update(self.db_path, "legacy-hash", "Sağ", approved=True)
+        )
+        payload = json.loads(translation_library_list_json(self.db_path))
+        self.assertEqual(payload["approved"], 0)
+        self.assertEqual(payload["legacy"], 1)
+
     def test_delete_removes_entry(self):
         db = TranslationMemoryDB(self.db_path)
         scope = "online:google:source=en:target=tr"
