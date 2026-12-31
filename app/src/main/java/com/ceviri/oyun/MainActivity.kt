@@ -727,7 +727,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (lastErrorCode == "ENGINE_ERR") {
-            Toast.makeText(this, "Bu APK'nın kaynak yapısı henüz desteklenmiyor. Hata günlüğünü inceleyin.", Toast.LENGTH_LONG).show()
+            switchTab(4)
+            Toast.makeText(this, "Bu APK'nın kaynak yapısı henüz desteklenmiyor. Tanı günlüğü açıldı.", Toast.LENGTH_LONG).show()
             return
         }
 
