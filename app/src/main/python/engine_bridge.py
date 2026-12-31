@@ -125,6 +125,35 @@ class TranslationMemoryDB:
         self.conn.execute(
             "CREATE TABLE IF NOT EXISTS translations (src_hash TEXT PRIMARY KEY, src TEXT, dst TEXT)"
         )
+        columns = {row[1] for row in self.conn.execute("PRAGMA table_info(translations)").fetchall()}
+        migrations = {
+            "scope": "ALTER TABLE translations ADD COLUMN scope TEXT NOT NULL DEFAULT ''",
+            "status": "ALTER TABLE translations ADD COLUMN status TEXT NOT NULL DEFAULT 'legacy'",
+            "origin": "ALTER TABLE translations ADD COLUMN origin TEXT NOT NULL DEFAULT 'legacy'",
+            "updated_at": "ALTER TABLE translations ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0",
+        }
+        for column, statement in migrations.items():
+            if column not in columns:
+                self.conn.execute(statement)
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_translations_updated ON translations(updated_at DESC)")
+        self.conn.execute("""
+            CREATE TABLE IF NOT EXISTS glossary_terms (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                src_term TEXT NOT NULL,
+                dst_term TEXT NOT NULL,
+                source_lang TEXT NOT NULL,
+                target_lang TEXT NOT NULL,
+                scope TEXT NOT NULL DEFAULT 'global',
+                category TEXT NOT NULL DEFAULT 'contextual',
+                case_sensitive INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'machine',
+                context TEXT NOT NULL DEFAULT '',
+                origin TEXT NOT NULL DEFAULT 'user',
+                updated_at INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_glossary_lookup ON glossary_terms(source_lang, target_lang, scope, status)")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_glossary_source ON glossary_terms(src_term COLLATE NOCASE)")
         self.conn.commit()
 
     def _hash(self, text, scope=""):
@@ -132,34 +161,74 @@ class TranslationMemoryDB:
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def get_many(self, texts, scope=""):
-        """Fetch cache hits in bounded SQL batches instead of one query per sentence."""
+        """Fetch exact-scope hits plus explicitly approved language-pair global entries."""
         found = {}
         hash_to_text = {}
+        exact_hashes = []
+        global_hashes = []
+        pair_match = re.search(r":source=([^:]+):target=([^:]+)", scope)
+        global_scope = (
+            f"library:global:source={pair_match.group(1)}:target={pair_match.group(2)}"
+            if pair_match else ""
+        )
         for text in texts:
             digest = self._hash(text, scope)
             hash_to_text[digest] = text
+            exact_hashes.append(digest)
+            if global_scope:
+                global_digest = self._hash(text, global_scope)
+                global_hashes.append(global_digest)
+                hash_to_text[global_digest] = text
 
-        hashes = list(hash_to_text)
-        # Stay below SQLite's conservative 999-variable limit on older Android builds.
-        for offset in range(0, len(hashes), 400):
-            batch = hashes[offset:offset + 400]
-            placeholders = ",".join("?" for _ in batch)
-            rows = self.conn.execute(
-                f"SELECT src_hash, dst FROM translations WHERE src_hash IN ({placeholders})",
-                batch,
-            ).fetchall()
-            for digest, translated in rows:
-                source = hash_to_text.get(digest)
-                if source is not None:
-                    found[source] = translated
+        # Keep each IN query below SQLite's conservative 999-variable limit.
+        for hashes, approved_only in ((exact_hashes, False), (global_hashes, True)):
+            for offset in range(0, len(hashes), 400):
+                batch = hashes[offset:offset + 400]
+                if not batch:
+                    continue
+                placeholders = ",".join("?" for _ in batch)
+                sql = f"SELECT src_hash, dst FROM translations WHERE src_hash IN ({placeholders})"
+                if approved_only:
+                    sql += " AND status='approved'"
+                rows = self.conn.execute(sql, batch).fetchall()
+                for digest, translated in rows:
+                    source = hash_to_text.get(digest)
+                    if source is not None and (source not in found or approved_only):
+                        # Exact game/model scope always wins over global suggestions.
+                        if source not in found:
+                            found[source] = translated
         return found
 
     def save_many(self, pairs, scope=""):
         if not pairs:
             return
-        rows = [(self._hash(s, scope), s, d) for s, d in pairs.items() if s and d]
+        now = int(time.time())
+        rows = [
+            (self._hash(s, scope), s, d, scope, "machine", "translation", now)
+            for s, d in pairs.items() if s and d
+        ]
         self.conn.executemany(
-            "INSERT OR REPLACE INTO translations (src_hash, src, dst) VALUES (?, ?, ?)",
+            """INSERT OR REPLACE INTO translations
+               (src_hash, src, dst, scope, status, origin, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            rows
+        )
+        self.conn.commit()
+
+    def save_approved_many(self, pairs, source_lang="en", target_lang="tr"):
+        """Publish curated deterministic translations without overwriting user corrections."""
+        if not pairs:
+            return
+        scope = f"library:global:source={source_lang}:target={target_lang}"
+        now = int(time.time())
+        rows = [
+            (self._hash(src, scope), src, dst, scope, "approved", "auto-curated", now)
+            for src, dst in pairs.items() if src and dst
+        ]
+        self.conn.executemany(
+            """INSERT OR IGNORE INTO translations
+               (src_hash, src, dst, scope, status, origin, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
             rows
         )
         self.conn.commit()
@@ -169,6 +238,268 @@ class TranslationMemoryDB:
             self.conn.close()
         except Exception:
             pass
+
+def translation_library_list_json(db_path, query="", status_filter="all", limit=250):
+    """Return a bounded, searchable view of the existing translation-memory database."""
+    db = TranslationMemoryDB(db_path)
+    try:
+        limit = max(1, min(int(limit), 500))
+        query = str(query or "").strip()
+        status_filter = str(status_filter or "all")
+        where = []
+        args = []
+        if query:
+            where.append("(src LIKE ? OR dst LIKE ?)")
+            args.extend([f"%{query}%", f"%{query}%"])
+        if status_filter in ("approved", "machine", "legacy"):
+            where.append("status=?")
+            args.append(status_filter)
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        visible = "scope NOT LIKE 'library:global:%'"
+        total = db.conn.execute(f"SELECT COUNT(*) FROM translations WHERE {visible}").fetchone()[0]
+        approved = db.conn.execute(
+            f"SELECT COUNT(*) FROM translations WHERE {visible} AND status='approved'"
+        ).fetchone()[0]
+        machine = db.conn.execute(
+            f"SELECT COUNT(*) FROM translations WHERE {visible} AND status='machine'"
+        ).fetchone()[0]
+        legacy = db.conn.execute(
+            f"SELECT COUNT(*) FROM translations WHERE {visible} AND status='legacy'"
+        ).fetchone()[0]
+        rows = db.conn.execute(
+            "SELECT src_hash, src, dst, scope, status, origin, updated_at FROM translations WHERE "
+            + visible + (" AND " + " AND ".join(where) if where else "")
+            + " ORDER BY updated_at DESC, src COLLATE NOCASE LIMIT ?",
+            args + [limit]
+        ).fetchall()
+        payload = {
+            "total": total, "approved": approved, "machine": machine, "legacy": legacy,
+            "entries": [
+                {"hash": row[0], "source": row[1] or "", "translation": row[2] or "",
+                 "scope": row[3] or "", "status": row[4] or "legacy",
+                 "origin": row[5] or "legacy", "updated_at": int(row[6] or 0)}
+                for row in rows
+            ]
+        }
+        return json.dumps(payload, ensure_ascii=False)
+    finally:
+        db.close()
+
+
+def translation_library_update(db_path, src_hash, translated, approved=True):
+    """Edit one exact entry; approved entries also become reusable across games for the same language pair."""
+    translated = str(translated or "").strip()
+    if not translated:
+        raise ValueError("Çeviri boş bırakılamaz.")
+    db = TranslationMemoryDB(db_path)
+    try:
+        row = db.conn.execute(
+            "SELECT src, scope FROM translations WHERE src_hash=?", (str(src_hash),)
+        ).fetchone()
+        if row is None:
+            return False
+        source, scope = row
+        pair_match = re.search(r":source=([^:]+):target=([^:]+)", scope or "")
+        # Legacy rows have no recoverable language scope; editing them must not
+        # falsely mark them reusable across games.
+        status = "approved" if approved and pair_match else ("machine" if not approved else "legacy")
+        now = int(time.time())
+        db.conn.execute(
+            "UPDATE translations SET dst=?, status=?, origin='user', updated_at=? WHERE src_hash=?",
+            (translated, status, now, str(src_hash))
+        )
+        if approved and pair_match:
+            global_scope = f"library:global:source={pair_match.group(1)}:target={pair_match.group(2)}"
+            db.conn.execute(
+                """INSERT OR REPLACE INTO translations
+                   (src_hash, src, dst, scope, status, origin, updated_at)
+                   VALUES (?, ?, ?, ?, 'approved', 'user', ?)""",
+                (db._hash(source, global_scope), source, translated, global_scope, now)
+            )
+        db.conn.commit()
+        return True
+    finally:
+        db.close()
+
+
+def translation_library_delete(db_path, src_hash):
+    db = TranslationMemoryDB(db_path)
+    try:
+        row = db.conn.execute(
+            "SELECT src, scope, status FROM translations WHERE src_hash=?", (str(src_hash),)
+        ).fetchone()
+        if row is None:
+            return False
+        source, scope, status = row
+        db.conn.execute("DELETE FROM translations WHERE src_hash=?", (str(src_hash),))
+        pair_match = re.search(r":source=([^:]+):target=([^:]+)", scope or "")
+        if pair_match and (status == "approved" or (scope or "").startswith("library:global:")):
+            global_scope = f"library:global:source={pair_match.group(1)}:target={pair_match.group(2)}"
+            db.conn.execute(
+                "DELETE FROM translations WHERE src_hash=?",
+                (db._hash(source, global_scope),)
+            )
+        db.conn.commit()
+        return True
+    finally:
+        db.close()
+
+
+
+def translation_glossary_list_json(db_path, query="", status_filter="all", scope_filter="all", limit=250):
+    """Return a bounded searchable glossary view; records stay on SQLite, not in RAM."""
+    db = TranslationMemoryDB(db_path)
+    try:
+        limit = max(1, min(int(limit), 500))
+        query = str(query or "").strip()
+        where, args = [], []
+        if query:
+            where.append("(src_term LIKE ? OR dst_term LIKE ? OR context LIKE ?)")
+            args.extend([f"%{query}%", f"%{query}%", f"%{query}%"])
+        if status_filter in ("approved", "machine"):
+            where.append("status=?")
+            args.append(status_filter)
+        if scope_filter in ("global", "game"):
+            where.append("scope=?")
+            args.append(scope_filter)
+        clause = (" WHERE " + " AND ".join(where)) if where else ""
+        total = db.conn.execute("SELECT COUNT(*) FROM glossary_terms").fetchone()[0]
+        approved = db.conn.execute("SELECT COUNT(*) FROM glossary_terms WHERE status='approved'").fetchone()[0]
+        rows = db.conn.execute(
+            "SELECT id, src_term, dst_term, source_lang, target_lang, scope, category, "
+            "case_sensitive, status, context, updated_at FROM glossary_terms"
+            + clause + " ORDER BY updated_at DESC, src_term COLLATE NOCASE LIMIT ?",
+            args + [limit]
+        ).fetchall()
+        return json.dumps({
+            "total": total, "approved": approved,
+            "entries": [{
+                "id": row[0], "source": row[1], "translation": row[2],
+                "source_lang": row[3], "target_lang": row[4], "scope": row[5],
+                "category": row[6], "case_sensitive": bool(row[7]),
+                "status": row[8], "context": row[9], "updated_at": int(row[10] or 0)
+            } for row in rows]
+        }, ensure_ascii=False)
+    finally:
+        db.close()
+
+
+def translation_glossary_upsert(db_path, src_term, dst_term, source_lang="en",
+                                target_lang="tr", scope="global", category="contextual",
+                                case_sensitive=False, approved=False, context=""):
+    """Create/update a glossary term. Only approved name/fixed terms are enforced."""
+    source = str(src_term or "").strip()
+    target = str(dst_term or "").strip()
+    if not source or not target:
+        raise ValueError("Kaynak ve karşılık alanları boş bırakılamaz.")
+    if len(source) > 160 or len(target) > 240:
+        raise ValueError("Terim uzunluğu sınırı aşıldı.")
+    if scope not in ("global", "game"):
+        raise ValueError("Geçersiz sözlük kapsamı.")
+    if category not in ("name", "fixed", "contextual"):
+        raise ValueError("Geçersiz terim kategorisi.")
+    if len(str(context or "")) > 500:
+        raise ValueError("Bağlam notu 500 karakterden uzun olamaz.")
+    db = TranslationMemoryDB(db_path)
+    try:
+        row = db.conn.execute(
+            """SELECT id FROM glossary_terms WHERE src_term=? AND source_lang=?
+               AND target_lang=? AND scope=? AND category=? AND context=? LIMIT 1""",
+            (source, source_lang, target_lang, scope, category, str(context or ""))
+        ).fetchone()
+        now = int(time.time())
+        status = "approved" if approved else "machine"
+        if row:
+            db.conn.execute(
+                """UPDATE glossary_terms SET dst_term=?, case_sensitive=?, status=?,
+                   origin='user', updated_at=? WHERE id=?""",
+                (target, int(bool(case_sensitive)), status, now, row[0])
+            )
+            term_id = row[0]
+        else:
+            cur = db.conn.execute(
+                """INSERT INTO glossary_terms
+                   (src_term, dst_term, source_lang, target_lang, scope, category,
+                    case_sensitive, status, context, origin, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'user', ?)""",
+                (source, target, source_lang, target_lang, scope, category,
+                 int(bool(case_sensitive)), status, str(context or ""), now)
+            )
+            term_id = cur.lastrowid
+        db.conn.commit()
+        return int(term_id)
+    finally:
+        db.close()
+
+
+def translation_glossary_learn_preserved_names(db_path, names, source_lang="en", target_lang="tr"):
+    """Auto-approve only declared character names preserved verbatim from the game script."""
+    safe_names = sorted({str(name).strip() for name in (names or [])})[:100]
+    safe_names = [name for name in safe_names
+                  if re.fullmatch(r"[A-Z][A-Za-z0-9_-]{1,30}", name)
+                  and name not in COMMON_ENGLISH_STARTERS
+                  and name.lower() not in COMMON_GAME_TERMS]
+    if not safe_names:
+        return 0
+    db = TranslationMemoryDB(db_path)
+    learned = 0
+    try:
+        now = int(time.time())
+        for name in safe_names:
+            existing = db.conn.execute(
+                """SELECT dst_term FROM glossary_terms WHERE src_term=? AND source_lang=?
+                   AND target_lang=? AND scope='global' AND category='name' LIMIT 1""",
+                (name, source_lang, target_lang)
+            ).fetchone()
+            if existing and existing[0] != name:
+                continue
+            cur = db.conn.execute(
+                """INSERT OR IGNORE INTO glossary_terms
+                   (src_term, dst_term, source_lang, target_lang, scope, category,
+                    case_sensitive, status, context, origin, updated_at)
+                   VALUES (?, ?, ?, ?, 'global', 'name', 1, 'approved',
+                           'Character name preserved from game script', 'auto-preserved-name', ?)""",
+                (name, name, source_lang, target_lang, now)
+            )
+            learned += max(0, cur.rowcount)
+        db.conn.commit()
+        return learned
+    finally:
+        db.close()
+
+
+def translation_glossary_delete(db_path, term_id):
+    db = TranslationMemoryDB(db_path)
+    try:
+        cur = db.conn.execute("DELETE FROM glossary_terms WHERE id=?", (int(term_id),))
+        db.conn.commit()
+        return cur.rowcount > 0
+    finally:
+        db.close()
+
+
+def translation_glossary_get_approved(db_path, source_lang="en", target_lang="tr",
+                                       scope="global", limit=500):
+    """Load only a bounded set of approved glossary rows matching the active language pair."""
+    db = TranslationMemoryDB(db_path)
+    try:
+        rows = db.conn.execute(
+            """SELECT src_term, dst_term, category, case_sensitive
+               FROM glossary_terms
+               WHERE source_lang=? AND target_lang=? AND status='approved'
+                 AND scope IN ('global', ?)
+               ORDER BY CASE WHEN scope=? THEN 0 ELSE 1 END, LENGTH(src_term) DESC
+               LIMIT ?""",
+            (source_lang, target_lang, scope, scope, max(1, min(int(limit), 500)))
+        ).fetchall()
+        return [{
+            "src_term": row[0], "dst_term": row[1], "category": row[2],
+            "case_sensitive": bool(row[3])
+        } for row in rows]
+    finally:
+        db.close()
+
+
 def diagnose_exception(exc):
     raw = str(exc)
     err_type = type(exc).__name__
@@ -243,14 +574,32 @@ def diagnose_exception(exc):
 
 
 class TagAndNameProtector:
-    def __init__(self, extra_names=None):
+    def __init__(self, extra_names=None, glossary_terms=None):
         self.tag_pattern = re.compile(r'(\[[^\[\]]+\]|\{[^{}]+\}|<[^>]+>|\n|\\r|\\t|%%|%\d+\$[sdif]|%[sdif])')
         self.extra_names = set(extra_names or [])
+        self.glossary_terms = [
+            item for item in (glossary_terms or [])
+            if item.get("src_term") and item.get("dst_term")
+            and item.get("category") in ("name", "fixed")
+        ]
 
     def _mask_proper_nouns(self, text, tokens):
+        # Only approved names/fixed terms are enforced; contextual words remain model-decided.
+        for item in sorted(self.glossary_terms, key=lambda value: len(value["src_term"]), reverse=True):
+            source = item["src_term"].strip()
+            target = item["dst_term"].strip()
+            if len(source) < 2 or not target:
+                continue
+            flags = 0 if item.get("case_sensitive") else re.IGNORECASE
+            pat = re.compile(rf'(?<!\w){re.escape(source)}(?!\w)', flags)
+            def _rep_glossary(_match, replacement=target):
+                tokens.append(replacement)
+                return f" __XTAG{len(tokens)-1}__ "
+            text = pat.sub(_rep_glossary, text)
+
         for name in sorted(self.extra_names, key=len, reverse=True):
             if len(name) >= 2:
-                pat = re.compile(rf'\b{re.escape(name)}\b')
+                pat = re.compile(rf'(?<!\w){re.escape(name)}(?!\w)')
                 def _rep_known(m):
                     tokens.append(m.group(0))
                     return f" __XTAG{len(tokens)-1}__ "
@@ -741,7 +1090,18 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
             for match in re.findall(r'Character\s*\(\s*["\']([A-Z][a-zA-Z0-9_-]{1,20})["\']', ln):
                 detected_names.add(match)
 
-        protector = TagAndNameProtector(extra_names=detected_names)
+        # Script-declared character names are safe to remember when kept verbatim.
+        translation_glossary_learn_preserved_names(
+            db_path, detected_names, source_lang, target_lang
+        )
+
+        glossary_terms = translation_glossary_get_approved(
+            db_path, source_lang, target_lang, scope="global", limit=500
+        )
+        protector = TagAndNameProtector(
+            extra_names=detected_names,
+            glossary_terms=glossary_terms
+        )
         unique_lines = list(dict.fromkeys(lines))
         engine_scope = model_name if mode == "offline" and model_name else provider
         cache_scope = f"{mode}:{engine_scope}:source={source_lang}:target={target_lang}"
@@ -749,6 +1109,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
 
         to_translate = []
         new_pairs = {}
+        curated_pairs = {}
 
         for u_line in unique_lines:
             if u_line in cached_map:
@@ -762,8 +1123,12 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                 tr_term = COMMON_GAME_TERMS[low]
                 cached_map[u_line] = tr_term
                 new_pairs[u_line] = tr_term
+                curated_pairs[u_line] = tr_term
                 continue
             to_translate.append(u_line)
+
+        # Built-in menu labels are curated deterministic translations.
+        tm_db.save_approved_many(curated_pairs, source_lang, target_lang)
 
         total_new = len(to_translate)
         cached_count = len(unique_lines) - total_new
