@@ -271,7 +271,7 @@ def _extract_strings_from_rpyc(rpyc_path, stats=None):
                         seen.add(candidate)
                         found.append(candidate)
                         stats["rpyc_accepted"] += 1
-            except (ValueError, TypeError, UnicodeError, pickletools.UnpickleableError):
+            except (ValueError, TypeError, UnicodeError, pickle.UnpicklingError):
                 continue
     except (OSError, ValueError):
         pass
