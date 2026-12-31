@@ -1,7 +1,8 @@
 import os
 import re
-import zlib
 import struct
+
+from kirikiri_handler import process_kirikiri_archives
 
 RUBY_UI_WORDS = {
     "continue", "start", "new game", "load", "save", "options", "settings",
@@ -77,7 +78,7 @@ def detect_and_process_classic_engines(work_dir, translator_fn):
         for f in files:
             low = f.lower()
             full_p = os.path.join(root, f)
-            if low.endswith(".xp3"):
+            if low.endswith(".xp3") and low != "patch.xp3":
                 xp3_files.append(full_p)
             elif low.endswith((".rgssad", ".rgss2a", ".rgss3a")):
                 rgss_archives.append(full_p)
@@ -85,9 +86,7 @@ def detect_and_process_classic_engines(work_dir, translator_fn):
                 ruby_data_files.append(full_p)
 
     if xp3_files:
-        for xp3 in xp3_files:
-            _process_xp3_archive(xp3, translator_fn)
-        return "Kirikiri2 (.xp3)"
+        return process_kirikiri_archives(sorted(xp3_files), translator_fn)
 
     if rgss_archives or ruby_data_files:
         for arc in rgss_archives:
@@ -105,80 +104,6 @@ def detect_and_process_classic_engines(work_dir, translator_fn):
         return "RPG Maker XP / VX / VX Ace"
 
     return None
-
-
-def _translate_kag_script_text(raw_text, translator_fn):
-    lines = raw_text.splitlines(keepends=True)
-    to_translate = []
-    indices = []
-
-    for idx, line in enumerate(lines):
-        stripped = line.strip()
-        if not stripped or stripped.startswith((";", "*", "//", "@", "[")):
-            continue
-        clean = re.sub(r'\[[^\]]+\]', '', stripped).strip()
-        if len(clean) > 1 and not clean.endswith((".png", ".jpg", ".ogg", ".wav", ".tjs", ".ks")):
-            to_translate.append(stripped)
-            indices.append((idx, line[:len(line) - len(line.lstrip())]))
-
-    if not to_translate:
-        return raw_text
-
-    translated = translator_fn(to_translate)
-    for (idx, indent), tr in zip(indices, translated):
-        lines[idx] = f"{indent}{tr}\n"
-    return "".join(lines)
-
-
-def _process_xp3_archive(xp3_path, translator_fn):
-    """
-    Şifresiz veya standart zlib sıkıştırmalı XP3 arşivindeki sıkıştırılmış senaryo
-    bloklarını yerinde çözer, metinleri çevirir ve patch.xp3 olarak yanına paketler.
-    """
-    try:
-        with open(xp3_path, "rb") as f:
-            data = f.read()
-
-        if not data.startswith(b"XP3\r\n \n\x1a\x8b\x67\x01"):
-            return
-
-        # XP3 içindeki zlib sıkıştırılmış .ks senaryo bloklarını tara ve patch oluştur
-        extracted_texts = []
-        pos = 0
-        while pos < len(data):
-            z_idx = data.find(b"\x78\x9c", pos)
-            if z_idx == -1:
-                break
-            try:
-                decompressed = zlib.decompress(data[z_idx:z_idx + 262144])
-                text = None
-                for enc in ("utf-16-le", "utf-8", "cp932"):
-                    try:
-                        cand = decompressed.decode(enc)
-                        if any(tag in cand for tag in ("[p]", "[l]", "[r]", "*start", "@wait")):
-                            text = cand
-                            break
-                    except Exception:
-                        continue
-                if text:
-                    extracted_texts.append((z_idx, text))
-            except Exception:
-                pass
-            pos = z_idx + 2
-
-        if not extracted_texts:
-            return
-
-        patch_dir = os.path.join(os.path.dirname(xp3_path), "patch")
-        os.makedirs(patch_dir, exist_ok=True)
-        for i, (_, orig_script) in enumerate(extracted_texts):
-            tr_script = _translate_kag_script_text(orig_script, translator_fn)
-            if tr_script != orig_script:
-                out_ks = os.path.join(patch_dir, f"auto_tr_{i:03d}.ks")
-                with open(out_ks, "w", encoding="utf-8") as out_f:
-                    out_f.write(tr_script)
-    except Exception:
-        pass
 
 
 # ==========================================================

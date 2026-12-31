@@ -49,9 +49,9 @@ def _allowed_change(path, engine, engine_root):
         return bool(root and _inside(path, root)
                     and os.path.splitext(path)[1].lower() in (".html", ".htm", ".json", ".ks"))
     if engine == "Kirikiri2 (.xp3)":
-        return (os.path.basename(path).lower().startswith("auto_tr_")
-                and path.lower().endswith(".ks")
-                and "/patch/" in "/" + path.lower() + "/")
+        # Kirikiri translation output is a newly generated patch archive;
+        # source XP3 archives and all original game files remain immutable.
+        return os.path.basename(path).lower() == "patch.xp3" and path.lower().endswith(".xp3")
     if engine == "RPG Maker XP / VX / VX Ace":
         return path.lower().endswith((".rvdata2", ".rvdata", ".rxdata"))
     return False
