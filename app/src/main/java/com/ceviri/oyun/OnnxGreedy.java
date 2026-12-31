@@ -1,11 +1,34 @@
 package com.ceviri.oyun;
 
 import ai.onnxruntime.*;
+import com.sentencepiece.Model;
+import com.sentencepiece.ResultBuilderImpl;
+import com.sentencepiece.SentencePieceAlgorithm;
 import java.nio.*;
 import java.util.*;
 
 public final class OnnxGreedy {
     private OnnxGreedy() {}
+
+    public static long[] encode(Model tokenizer, SentencePieceAlgorithm algorithm,
+                                String prepared, int target, int eos) {
+        ResultBuilderImpl builder = new ResultBuilderImpl();
+        algorithm.segment(prepared, builder, tokenizer);
+        List<Integer> tokens = builder.getTokenIds();
+        long[] result = new long[tokens.size() + 2];
+        result[0] = target;
+        for (int i = 0; i < tokens.size(); i++) result[i+1] = tokens.get(i);
+        result[result.length-1] = eos;
+        return result;
+    }
+
+    public static String decode(Model tokenizer, long[] ids, int start, int eos, int pad) {
+        List<Integer> tokens = new ArrayList<>();
+        for (long id : ids) {
+            if (id != start && id != eos && id != pad) tokens.add(Math.toIntExact(id));
+        }
+        return tokenizer.decodeSmart(tokens);
+    }
 
     private static OnnxTensor tensor(OrtEnvironment env, long[] data, int length) throws OrtException {
         return OnnxTensor.createTensor(env, LongBuffer.wrap(data, 0, length), new long[]{1, length});

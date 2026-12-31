@@ -142,6 +142,13 @@ LIBRARY_UI_WORDS = {
 def meaningful_change(source, target):
     if not isinstance(target, str) or not target.strip():
         return False
+    if len(target) > max(96, len(source)*4) or re.search(r"(__XTAG\d*|<unk>|\ufffd)", target):
+        return False
+    if re.search(r"(.{2,24}?)\1{5,}", target) and not re.search(r"(.{2,24}?)\1{5,}", source):
+        return False
+    pattern = r"\[[^\]]*\]|\{[^}]*\}|[\[\]{}]|%\([^)]+\)[a-zA-Z]|%\d+\$[sdif]|%[sdif]"
+    if re.findall(pattern, source) != re.findall(pattern, target):
+        return False
     def letters(value):
         return "".join(ch for ch in value.casefold() if ch.isalnum())
     return bool(letters(target)) and letters(source) != letters(target)
@@ -1306,9 +1313,8 @@ class OfflineModelManager:
             normalized = re.sub(r"\s+", " ", normalized)
             prepared = "▁" + normalized.replace(" ", "▁") if normalized else ""
             from java import jclass
-            builder = jclass("com.sentencepiece.ResultBuilderImpl")()
-            self._toz_algorithm.segment(prepared, builder, self._toz_tokenizer)
-            return [self._toz_target_tag_id] + [int(token_id) for token_id in builder.getTokenIds()] + [self.eos_id]
+            return jclass("com.ceviri.oyun.OnnxGreedy").encode(
+                self._toz_tokenizer, self._toz_algorithm, prepared, self._toz_target_tag_id, self.eos_id)
         normalized = "▁" + re.sub(r"\s+", "▁", text.strip())
         ids = []
         i = 0
@@ -1332,11 +1338,8 @@ class OfflineModelManager:
     def _decode_ids(self, ids):
         if self._toz_tokenizer is not None:
             from java import jclass
-            java_ids = jclass("java.util.ArrayList")()
-            for token_id in ids:
-                if int(token_id) not in {self.eos_id, self.pad_id, self.decoder_start_id}:
-                    java_ids.add(jclass("java.lang.Integer").valueOf(str(token_id)))
-            return str(self._toz_tokenizer.decodeSmart(java_ids))
+            return str(jclass("com.ceviri.oyun.OnnxGreedy").decode(
+                self._toz_tokenizer, ids, self.decoder_start_id, self.eos_id, self.pad_id))
         skip_ids = {self.eos_id, self.pad_id, self.decoder_start_id}
         pieces = [self.id_to_token.get(i, "") for i in ids if i not in skip_ids]
         raw = "".join(pieces)
@@ -1513,7 +1516,7 @@ def _translate_online_batch_resilient(batch_items, source_lang='en', target_lang
     return results
 
 
-def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google", model_manager=None, source_files=None, metrics=None, game=""):
+def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google", model_manager=None, source_files=None, metrics=None, game="", character_names=()):
     if not lines:
         return []
     input_lines = list(lines)
@@ -1572,6 +1575,12 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
         glossary_terms = translation_glossary_get_approved(
             db_path, source_lang, target_lang, scope="global", limit=500
         )
+        # Game-local character declarations must never overwrite another game's glossary.
+        approved = {item["src_term"].casefold() for item in glossary_terms}
+        for name in sorted(character_names):
+            if (name.casefold() not in approved and name not in COMMON_ENGLISH_STARTERS
+                    and name.casefold() not in COMMON_GAME_TERMS):
+                glossary_terms.append(dict(src_term=name, dst_term=name, category="name", case_sensitive=True))
         # Only known technical identifiers are reusable, never arbitrary prose.
         identifiers = {
             row[0] for row in tm_db.conn.execute(
@@ -1601,6 +1610,8 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
         curated_pairs = {}
 
         for u_line in unique_lines:
+            if u_line in character_names and u_line.casefold() not in approved:
+                cached_map[u_line] = u_line
             if u_line in cached_map:
                 continue
             stripped = u_line.strip()
@@ -1850,7 +1861,7 @@ def _safe_extract_apk(apk_path, work_dir, log_cb=None):
     return len(members), total_size
 
 
-def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/data/local/tmp/ceviri_work", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google"):
+def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/data/local/tmp/ceviri_work", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google", activation="auto"):
     model_manager = None
     try:
         if mode == "offline" and (source_lang != "en" or target_lang != "tr"):
@@ -1915,7 +1926,7 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
 
         translation_stats = {"submitted": 0, "changed": 0}
 
-        origins, metrics = {}, {}
+        origins, metrics, characters = {}, {}, set()
         summary_details = []
         if model_manager is not None and model_manager.encoder_path:
             summary_details.append("ONNX örnek testi geçti")
@@ -1931,7 +1942,7 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
                 target_lang=target_lang,
                 provider=provider,
                 model_manager=model_manager, source_files=origins, metrics=metrics,
-                game=os.path.basename(apk_path),
+                game=os.path.basename(apk_path), character_names=characters,
             )
             if not isinstance(translated, (list, tuple)) or len(translated) != len(lines):
                 raise RuntimeError(
@@ -1956,6 +1967,7 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             )
             def report_renpy_filter_stats(stats):
                 origins.update(stats.get("source_files", {}))
+                characters.update(stats.get("characters", ()))
                 total_candidates = stats.get("total_candidates", 0)
                 accepted = stats.get("unique_accepted", 0)
                 _emit_progress(
@@ -1970,8 +1982,16 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
                 )
 
             renpy_stats = process_renpy_game(
-                renpy_dir, translator_fn, progress_cb=report_renpy_filter_stats
+                renpy_dir, translator_fn, progress_cb=report_renpy_filter_stats, activation=activation
             )
+            if renpy_stats:
+                fonts = renpy_stats.get("font_coverage", {})
+                summary_details.append(f"Yazı tipi: {len(fonts)} tarandı, {renpy_stats.get('font_replacements', 0)} yedek")
+                if renpy_stats.get("activation"):
+                    summary_details.append(renpy_stats["activation"])
+                pending = renpy_stats.get("unchanged_ids", [])
+                if pending:
+                    summary_details.append(f"Değişmeyen metin içeren {len(pending)} blok. İlk kimlikler: " + ", ".join(pending[:8]))
             if renpy_stats and renpy_stats.get("dialogue_total"):
                 summary_details.append(
                     f"Senaryo: {renpy_stats['dialogue_changed']}/{renpy_stats['dialogue_total']} satır değişti"

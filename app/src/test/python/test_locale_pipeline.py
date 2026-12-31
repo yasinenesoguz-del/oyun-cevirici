@@ -112,3 +112,40 @@ class PipelineTests(unittest.TestCase):
             str(self.root / "translation_memory.db"), query="example.apk")
         self.assertIn("x-tl/x-en_us/x-script.rpyc", payload)
         self.assertIn("You wake up.", payload)
+
+    def test_activation_modes(self):
+        for mode, redirect in (("auto", False), ("separate", False), ("redirect", True)):
+            renpy_handler.process_renpy_game(
+                str(self.game), lambda lines: ["Selam." for _ in lines], activation=mode)
+            script = (self.game / "x-tl/x-turkish/x-00_auto_turkish.rpy").read_text()
+            self.assertIn("config.language = 'turkish'", script)
+            self.assertEqual("class GameTranslateLanguage" in script, redirect)
+
+    def test_damaged_script_and_repetition(self):
+        with self.assertRaises(ValueError):
+            renpy_locales.validate("translate turkish wrong:\n", {"expected": []})
+        self.assertFalse(bridge.meaningful_change("Hello [user]", "Merhaba [other]"))
+        self.assertFalse(bridge.meaningful_change("Hello", "Merhaba " * 12))
+        self.assertTrue(bridge.meaningful_change("Hello [user]", "Merhaba [user]"))
+
+    def test_font_cmap(self):
+        import renpy_fonts
+        import struct
+        cmap = struct.pack(">HHHHI", 0, 1, 3, 10, 12)
+        cmap += struct.pack(">HHIIIIII", 12, 0, 28, 0, 1, 32, 255, 1)
+        path = self.game / "x-pixel.ttf"
+        path.write_bytes(struct.pack(">4xH6x4s4xII", 1, b"cmap", 28, len(cmap)) + cmap)
+        self.assertEqual(set(renpy_fonts.missing(path)), set("ĞğİıŞş"))
+        path.write_bytes(b"bad")
+        self.assertIsNone(renpy_fonts.missing(path))
+
+    def test_tag_cache_and_names(self):
+        with patch.object(bridge.OfflineModelManager, "translate_lines",
+                          lambda obj, lines: [s.replace("is here", "burada") for s in lines]):
+            manager = bridge.OfflineModelManager(str(self.root))
+            manager.encoder_path = "fake"
+            result = bridge.translate_text_list(
+                ["Mira is here."], mode="offline", model_name="test", character_names={"Mira"},
+                models_dir=str(self.root / "models"), model_manager=manager)
+            self.assertIn("Mira", result[0])
+            self.assertIn("burada", result[0])
