@@ -75,10 +75,9 @@ class TranslationLibraryTests(unittest.TestCase):
         db.close()
         translation_library_update(self.db_path, entry_hash, "Hoşça kal", approved=True)
 
-        self.assertEqual(
-            TranslationMemoryDB(self.db_path).get_many(["See you"], scope=scope_b)["See you"],
-            "Hoşça kal"
-        )
+        db = TranslationMemoryDB(self.db_path)
+        self.assertEqual(db.get_many(["See you"], scope=scope_b)["See you"], "Hoşça kal")
+        db.close()
         self.assertTrue(translation_library_delete(self.db_path, entry_hash))
         db = TranslationMemoryDB(self.db_path)
         self.assertNotIn("See you", db.get_many(["See you"], scope=scope_b))
