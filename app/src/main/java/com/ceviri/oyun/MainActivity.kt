@@ -117,11 +117,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var storageCardTitle: TextView
     private lateinit var storageCardDesc: TextView
     private lateinit var btnGrantStorage: Button
-    private lateinit var logTitleText: TextView
-    private lateinit var btnCopyLogs: Button
-    private lateinit var logScrollView: ScrollView
-    private lateinit var logTextView: TextView
-
     private lateinit var bottomNavBar: LinearLayout
     private lateinit var navBtnTranslate: Button
     private lateinit var navBtnModels: Button
@@ -1123,54 +1118,6 @@ class MainActivity : AppCompatActivity() {
         storageCard.addView(btnGrantStorage)
         pageSystem.addView(storageCard)
 
-        val logHeaderRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { setMargins(0, 0, 0, 10) }
-        }
-
-        logTitleText = TextView(this).apply {
-            text = "Tanı ve İşlem Günlüğü"
-            textSize = 14f
-            setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-
-        btnCopyLogs = Button(this).apply {
-            text = "Logları Kopyala"
-            textSize = 11f
-            isAllCaps = false
-            setOnClickListener {
-                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("RedGameTranslateLogs", logTextView.text))
-                Toast.makeText(this@MainActivity, "Günlük panoya kopyalandı!", Toast.LENGTH_SHORT).show()
-            }
-        }
-
-        logHeaderRow.addView(logTitleText)
-        logHeaderRow.addView(btnCopyLogs)
-        pageSystem.addView(logHeaderRow)
-
-        logScrollView = ScrollView(this).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                560
-            )
-            setPadding(24, 20, 24, 20)
-        }
-
-        logTextView = TextView(this).apply {
-            text = "[SİSTEM] Red Game Translate hazır.\n"
-            textSize = 12f
-            typeface = Typeface.MONOSPACE
-            setTextIsSelectable(true)
-        }
-
-        logScrollView.addView(logTextView)
-        pageSystem.addView(logScrollView)
     }
 
     private fun buildDiagnosticsTab() {
@@ -1218,7 +1165,6 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, 88, 1f).apply { setMargins(6, 0, 0, 0) }
             setOnClickListener {
                 diagnosticsLogView.text = "[SİSTEM] Günlük kullanıcı tarafından temizlendi.\n"
-                logTextView.text = diagnosticsLogView.text
                 File(filesDir, "logs/red_game_translate.log").delete()
                 appendLog("[SİSTEM] Yeni günlük oturumu başlatıldı.")
             }
@@ -1640,12 +1586,6 @@ class MainActivity : AppCompatActivity() {
         btnGrantStorage.setTextColor(titleCol)
         btnGrantStorage.background = makeRoundedCard(if (isDarkMode) "#252830" else "#EAE3D9", cardBorder, 16f)
 
-        logTitleText.setTextColor(titleCol)
-        btnCopyLogs.setTextColor(titleCol)
-        btnCopyLogs.background = makeRoundedCard(if (isDarkMode) "#22252B" else "#EAE3D9", cardBorder, 16f)
-        logScrollView.background = makeRoundedCard("#0D0E11", "#2B303A", 20f)
-        logTextView.setTextColor(Color.parseColor("#D8DEE9"))
-
         if (::diagnosticsSummaryText.isInitialized) diagnosticsSummaryText.setTextColor(subCol)
         if (::diagnosticsLogView.isInitialized) {
             diagnosticsLogView.setTextColor(Color.parseColor("#D8DEE9"))
@@ -1685,10 +1625,6 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) { }
         }
         runOnUiThread {
-            if (::logTextView.isInitialized) {
-                logTextView.append(line)
-                logScrollView.post { logScrollView.fullScroll(View.FOCUS_DOWN) }
-            }
             if (::diagnosticsLogView.isInitialized) {
                 diagnosticsLogView.append(line)
                 diagnosticsLogScrollView.post { diagnosticsLogScrollView.fullScroll(View.FOCUS_DOWN) }
@@ -1701,7 +1637,6 @@ class MainActivity : AppCompatActivity() {
             val file = File(filesDir, "logs/red_game_translate.log")
             if (!file.exists()) return
             val content = file.readText(Charsets.UTF_8).takeLast(100_000)
-            logTextView.text = content
             diagnosticsLogView.text = content
         } catch (e: Exception) {
             appendLog("[UYARI] Önceki günlük okunamadı: ${e.message}")
