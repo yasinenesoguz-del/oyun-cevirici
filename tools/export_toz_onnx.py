@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import shutil
 from pathlib import Path
 
@@ -50,7 +49,7 @@ def main():
 
     out = Path(args.output).resolve()
     out.mkdir(parents=True, exist_ok=True)
-    translator = tozcevir.load(device="cpu")
+    translator = tozcevir.load(device="cpu", revision="v1.0.0")
     model = translator.model.eval()
     sp = translator.sp
 
@@ -96,14 +95,12 @@ def main():
         dynamo=False,
     )
 
-    tokenizer_path = Path(translator.sp.model_file) if hasattr(translator.sp, "model_file") else None
-    # SentencePieceProcessor does not expose model_file consistently; download
-    # the exact tokenizer artifact from the same pinned upstream revision.
+    # Download the tokenizer from the exact same immutable model revision.
     from huggingface_hub import hf_hub_download
-    tokenizer_path = Path(hf_hub_download("TozAI/Toz-Cevir-1", "tokenizer.model"))
+    tokenizer_path = Path(hf_hub_download("TozAI/Toz-Cevir-1", "tokenizer.model", revision="v1.0.0"))
     shutil.copy2(tokenizer_path, out / "tokenizer.model")
 
-    config = {
+    # Also create dynamic-int8 graphs for CPU-first Android inference. Keep FP32\n    # graphs in the package as a fallback if a device/runtime rejects quantized ops.\n    from onnxruntime.quantization import QuantType, quantize_dynamic\n    encoder_int8 = out / "encoder.int8.onnx"\n    decoder_int8 = out / "decoder.int8.onnx"\n    quantize_dynamic(str(encoder_path), str(encoder_int8), weight_type=QuantType.QInt8)\n    quantize_dynamic(str(decoder_path), str(decoder_int8), weight_type=QuantType.QInt8)\n\n    config = {
         "model": "TozAI/Toz-Cevir-1",
         "revision": "v1.0.0",
         "source_language": "en",
