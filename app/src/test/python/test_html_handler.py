@@ -34,7 +34,7 @@ class HtmlEngineTests(unittest.TestCase):
             self.assertIn("TyranoScript", engine)
             self.assertIn("Hello there!", translated_batches)
             self.assertIn("Welcome to the game.", translated_batches)
-            self.assertIn("Do not translate vendor files.", translated_batches)
+            self.assertNotIn("Do not translate vendor files.", translated_batches)
             self.assertEqual(captured["html_files"], 1)
             self.assertEqual(captured["json_files"], 1)
             self.assertEqual(captured["ks_files"], 1)
