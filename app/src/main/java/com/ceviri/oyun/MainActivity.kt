@@ -393,11 +393,11 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        navBtnTranslate = createNavButton("⌂\\nÇeviri", 0)
-        navBtnModels = createNavButton("✧\\nModeller", 1)
-        navBtnReadyApks = createNavButton("▣\\nAPK", 2)
-        navBtnSystem = createNavButton("⚙\\nSistem", 3)
-        navBtnDiagnostics = createNavButton("⚠\\nHata", 4)
+        navBtnTranslate = createNavButton("⌂\nÇeviri", 0)
+        navBtnModels = createNavButton("✧\nModeller", 1)
+        navBtnReadyApks = createNavButton("▣\nAPK", 2)
+        navBtnSystem = createNavButton("⚙\nSistem", 3)
+        navBtnDiagnostics = createNavButton("⚠\nHata", 4)
 
         bottomNavBar.addView(navBtnTranslate)
         bottomNavBar.addView(navBtnModels)
