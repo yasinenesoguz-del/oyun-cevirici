@@ -1196,6 +1196,11 @@ def _translate_online_batch_resilient(batch_items, source_lang='en', target_lang
 def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google"):
     if not lines:
         return []
+    input_lines = list(lines)
+    # Preserve positional alignment, but never translate or store technical strings.
+    lines = [line for line in input_lines if is_library_player_text(line)]
+    if not lines:
+        return input_lines
 
     db_path = os.path.join(os.path.dirname(models_dir), "translation_memory.db")
     tm_db = TranslationMemoryDB(db_path)
@@ -1354,7 +1359,9 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
         if new_pairs:
             tm_db.save_many(new_pairs, scope=cache_scope)
 
-        return [cached_map.get(line, line) for line in lines]
+        translated_by_source = {line: cached_map.get(line, line) for line in lines}
+        return [translated_by_source.get(line, line) if is_library_player_text(line) else line
+                for line in input_lines]
     finally:
         if manager is not None:
             manager.close()
