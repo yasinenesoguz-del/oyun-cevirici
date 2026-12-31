@@ -656,7 +656,23 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
                 "Motor bulundu: Ren'Py",
                 "Ne Yapılıyor: assets/x-game altındaki .rpy ve derlenmiş .rpyc senaryo dosyaları açılıyor."
             )
-            process_renpy_game(renpy_dir, translator_fn)
+            def report_renpy_filter_stats(stats):
+                total_candidates = stats.get("total_candidates", 0)
+                accepted = stats.get("unique_accepted", 0)
+                _emit_progress(
+                    log_cb,
+                    29,
+                    f"Ren'Py metin havuzu filtrelendi ({accepted} satır)",
+                    (
+                        f"Ne Yapılıyor: {stats.get('files_scanned', 0)} script dosyası tarandı; "
+                        f"{total_candidates} metin adayı içinden {accepted} benzersiz diyalog kabul edildi. "
+                        f"Tekrarlar ve filtrelenen metinler ayrıştırıldı."
+                    )
+                )
+
+            renpy_stats = process_renpy_game(
+                renpy_dir, translator_fn, progress_cb=report_renpy_filter_stats
+            )
         elif os.path.exists(www_dir):
             _emit_progress(
                 log_cb,
