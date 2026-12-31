@@ -9,6 +9,7 @@ import sqlite3
 import hashlib
 import traceback
 import stat
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from deep_translator import GoogleTranslator, MyMemoryTranslator
 
@@ -650,6 +651,10 @@ class OfflineModelManager:
         self._encoder_session = None
         self._decoder_session = None
         self._session_options = []
+        self._toz_config = None
+        self._toz_tokenizer = None
+        self._toz_algorithm = None
+        self._toz_target_tag_id = None
 
     def import_model_zip(self, zip_path):
         """Safely extract and structurally validate a model package before activating it."""
@@ -705,9 +710,23 @@ class OfflineModelManager:
                     or "tokenizer" in os.path.basename(p).lower()
                     for p in json_files
                 )
-                if not (has_encoder and has_decoder and has_vocab):
+                has_toz_config = False
+                for config_path in json_files:
+                    try:
+                        with open(config_path, "r", encoding="utf-8") as config_file:
+                            config_data = json.load(config_file)
+                        if (
+                            config_data.get("model") == "TozAI/Toz-Cevir-1"
+                            and config_data.get("tokenizer_file") == "tokenizer.model"
+                            and os.path.isfile(os.path.join(staging_dir, "tokenizer.model"))
+                        ):
+                            has_toz_config = True
+                            break
+                    except (OSError, ValueError, AttributeError):
+                        continue
+                if not (has_encoder and has_decoder and (has_vocab or has_toz_config)):
                     raise FileNotFoundError(
-                        "ONNX paketi eksik: encoder, decoder ve vocab/tokenizer JSON birlikte bulunmalı."
+                        "ONNX paketi eksik: encoder, decoder ve desteklenen tokenizer/config birlikte bulunmalı."
                     )
             elif not any(
                 os.path.basename(p).lower() not in ("config.json", "tokenizer.json")
@@ -734,6 +753,10 @@ class OfflineModelManager:
         self.simple_dict.clear()
         self.encoder_path = None
         self.decoder_path = None
+        self._toz_config = None
+        self._toz_tokenizer = None
+        self._toz_algorithm = None
+        self._toz_target_tag_id = None
 
         if model_name:
             base = os.path.realpath(self.models_dir)
@@ -768,12 +791,26 @@ class OfflineModelManager:
                 or "tokenizer" in os.path.basename(p).lower()
                 for p in json_files
             )
+            has_toz_config = False
+            for config_path in json_files:
+                try:
+                    with open(config_path, "r", encoding="utf-8") as config_file:
+                        config_data = json.load(config_file)
+                    if (
+                        config_data.get("model") == "TozAI/Toz-Cevir-1"
+                        and config_data.get("tokenizer_file") == "tokenizer.model"
+                        and os.path.isfile(os.path.join(root, "tokenizer.model"))
+                    ):
+                        has_toz_config = True
+                        break
+                except (OSError, ValueError, AttributeError):
+                    continue
             has_dictionary = any(
                 os.path.basename(p).lower() not in ("config.json", "tokenizer.json")
                 and "vocab" not in os.path.basename(p).lower()
                 for p in json_files
             )
-            if (has_encoder and has_decoder and has_vocab) or (not onnx_files and has_dictionary):
+            if (has_encoder and has_decoder and (has_vocab or has_toz_config)) or (not onnx_files and has_dictionary):
                 selected_root = root
                 selected_files = (onnx_files, json_files)
                 break
@@ -800,6 +837,9 @@ class OfflineModelManager:
                     self.eos_id = int(data.get("eos_token_id", self.eos_id))
                     self.pad_id = int(data.get("pad_token_id", self.pad_id))
                     self.decoder_start_id = int(data.get("decoder_start_token_id", self.pad_id))
+                    if data.get("model") == "TozAI/Toz-Cevir-1":
+                        self._toz_config = data
+                        self._toz_target_tag_id = int(data.get("target_tag_id", -1))
                 elif "vocab" in low and isinstance(data, dict):
                     for k, v in data.items():
                         if isinstance(v, int):
@@ -821,10 +861,24 @@ class OfflineModelManager:
             except (OSError, ValueError, TypeError):
                 continue
 
-        if self.encoder_path and (not self.decoder_path or not self.vocab):
+        if self.encoder_path and (not self.decoder_path or (not self.vocab and not self._toz_config)):
             raise RuntimeError(
                 "ONNX modeli eksik: encoder, decoder ve desteklenen vocab/tokenizer birlikte bulunmalı."
             )
+        if self._toz_config is not None:
+            if self._toz_target_tag_id is None or self._toz_target_tag_id < 0:
+                raise RuntimeError("Töz tokenizer hedef dil etiketi config.json içinde bulunamadı.")
+            tokenizer_file = self._toz_config.get("tokenizer_file", "tokenizer.model")
+            tokenizer_path = os.path.join(selected_root, tokenizer_file)
+            if not os.path.isfile(tokenizer_path):
+                raise FileNotFoundError("Töz SentencePiece tokenizer.model dosyası bulunamadı.")
+            from java import jclass
+            Paths = jclass("java.nio.file.Paths")
+            SentencePieceModel = jclass("com.sentencepiece.Model")
+            SentencePieceAlgorithm = jclass("com.sentencepiece.SentencePieceAlgorithm")
+            Scoring = jclass("com.sentencepiece.Scoring")
+            self._toz_tokenizer = SentencePieceModel.parseFrom(Paths.get(tokenizer_path))
+            self._toz_algorithm = SentencePieceAlgorithm(True, Scoring.HIGHEST_SCORE)
         if self.vocab:
             self.unk_id = self.vocab.get("<unk>", 1)
             self.max_piece_len = min(20, max((len(k) for k in self.vocab.keys()), default=16))
@@ -833,6 +887,14 @@ class OfflineModelManager:
         return selected_root
 
     def _encode_text(self, text):
+        if self._toz_tokenizer is not None:
+            normalized = unicodedata.normalize("NFKC", str(text)).strip()
+            normalized = re.sub(r"\s+", " ", normalized)
+            prepared = "▁" + normalized.replace(" ", "▁") if normalized else ""
+            from java import jclass
+            builder = jclass("com.sentencepiece.ResultBuilderImpl")()
+            self._toz_algorithm.segment(prepared, builder, self._toz_tokenizer)
+            return [self._toz_target_tag_id] + [int(token_id) for token_id in builder.getTokenIds()] + [self.eos_id]
         normalized = "▁" + re.sub(r"\s+", "▁", text.strip())
         ids = []
         i = 0
@@ -854,6 +916,13 @@ class OfflineModelManager:
         return ids + [self.eos_id]
 
     def _decode_ids(self, ids):
+        if self._toz_tokenizer is not None:
+            from java import jclass
+            java_ids = jclass("java.util.ArrayList")()
+            for token_id in ids:
+                if int(token_id) not in {self.eos_id, self.pad_id, self.decoder_start_id}:
+                    java_ids.add(int(token_id))
+            return str(self._toz_tokenizer.decodeSmart(java_ids))
         skip_ids = {self.eos_id, self.pad_id, self.decoder_start_id}
         pieces = [self.id_to_token.get(i, "") for i in ids if i not in skip_ids]
         raw = "".join(pieces)
@@ -938,7 +1007,8 @@ class OfflineModelManager:
                         env, LongBuffer.wrap(generated), [1, len(generated)]
                     )
                     dec_inputs = jclass("java.util.HashMap")()
-                    dec_inputs.put("input_ids", dec_ids_tensor)
+                    decoder_input_name = "decoder_input_ids" if self._toz_config is not None else "input_ids"
+                    dec_inputs.put(decoder_input_name, dec_ids_tensor)
                     dec_inputs.put("encoder_hidden_states", hidden_state)
                     dec_inputs.put("encoder_attention_mask", mask_tensor)
 
