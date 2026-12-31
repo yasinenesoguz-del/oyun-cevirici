@@ -231,8 +231,40 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+
         }
     }
+
+    private val importLibraryLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        uri?.let { source ->
+            thread {
+                try {
+                    val payload = contentResolver.openInputStream(source)?.use { input ->
+                        input.bufferedReader().readText()
+                    } ?: throw IllegalStateException("Kütüphane dosyası okunamadı.")
+                    val bridge = Python.getInstance().getModule("engine_bridge")
+                    val result = bridge.callAttr(
+                        "translation_library_import_json",
+                        libraryDatabasePath(),
+                        payload,
+                    ).toString()
+                    runOnUiThread {
+                        val root = org.json.JSONObject(result)
+                        val imported = root.optInt("imported_translations")
+                        val terms = root.optInt("imported_glossary")
+                        libraryStatsText.text = "İçe aktarıldı: $imported çeviri • $terms terim"
+                        refreshLibraryEntries()
+                        Toast.makeText(this, "Kütüphane içe aktarıldı.", Toast.LENGTH_LONG).show()
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        Toast.makeText(this, "Kütüphane içe aktarılamadı: ${e.message}", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+    }
+
     private fun getFreeSpaceMb(dir: File): Long {
         return try {
             if (!dir.exists()) dir.mkdirs()
@@ -269,6 +301,7 @@ class MainActivity : AppCompatActivity() {
 
         buildUI()
         loadPersistedLogs()
+        ensureBundledTozModel()
         applyTheme()
         switchTab(0)
         refreshInstalledModelsList()
@@ -283,6 +316,73 @@ class MainActivity : AppCompatActivity() {
         if (shizukuEnabledByUser) {
             syncShizukuSwitchState(requestPermissionIfNeeded = false)
         }
+    }
+
+    private fun ensureBundledTozModel() {
+        val modelName = "toz-cevir-1-android-onnx"
+        val targetDir = File(filesDir, "ai_models/$modelName")
+        val required = mapOf(
+            "config.json" to "783f3b7647334c0576540b20609b98872c61c5ac44a98e84fb03c1ffdd4177a1",
+            "encoder.int8.onnx" to "e9f35d14c0cfb9cf13f344a350ffe7e2dbe5f5d0bc9d76977be76259cb131699",
+            "decoder.int8.onnx" to "ea453a0c5778ba5a28a06223a456583ace1c6c2240c1fbd904ba16e9c1f49b48",
+            "tokenizer.model" to "1c41bf316152821dbb7e547cd7da306433149005f5e49e235b36eb623a3e8cb1",
+        )
+        try {
+            if (!targetDir.isDirectory && !targetDir.mkdirs()) {
+                throw IllegalStateException("Gömülü model klasörü oluşturulamadı.")
+            }
+            val assetPrefix = "toz-cevir-1-android-onnx"
+            for ((name, expectedSha256) in required) {
+                val target = File(targetDir, name)
+                if (target.isFile && sha256(target) == expectedSha256) continue
+                val temporary = File(targetDir, "$name.tmp")
+                assets.open("$assetPrefix/$name").use { input ->
+                    FileOutputStream(temporary).use { output -> input.copyTo(output) }
+                }
+                if (sha256(temporary) != expectedSha256) {
+                    temporary.delete()
+                    throw IllegalStateException("Gömülü model dosyasının bütünlüğü doğrulanamadı: $name")
+                }
+                if (target.exists() && !target.delete()) {
+                    temporary.delete()
+                    throw IllegalStateException("Eski model dosyası değiştirilemedi: $name")
+                }
+                if (!temporary.renameTo(target)) {
+                    temporary.delete()
+                    throw IllegalStateException("Model dosyası yerine taşınamadı: $name")
+                }
+            }
+
+            if (required.all { (name, hash) ->
+                    val file = File(targetDir, name)
+                    file.isFile && sha256(file) == hash
+                }) {
+                selectedOfflineModelName = modelName
+                getSharedPreferences("red_game_prefs", Context.MODE_PRIVATE)
+                    .edit().putString("selected_offline_model", modelName).apply()
+                appendLog("[MODEL] Töz-Çevir-1 uygulama içine gömülü model olarak hazırlandı.")
+            }
+        } catch (e: Exception) {
+            targetDir.deleteRecursively()
+            selectedOfflineModelName = null
+            appendLog("[MODEL] Gömülü model çıkarılırken hata: ${e.message}")
+            if (::modelsDescText.isInitialized) {
+                modelsDescText.text = "Gömülü Töz-Çevir-1 modeli doğrulanamadı: ${e.message}"
+            }
+        }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(1024 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { byte -> "%02x".format(byte) }
     }
 
     private fun buildUI() {
@@ -503,9 +603,16 @@ class MainActivity : AppCompatActivity() {
         header.addView(description)
         header.addView(libraryStatsText)
         val libraryModes = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 12, 0, 0)
+        }
+        val libraryModeRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, 12, 0, 0)
+        }
+        val libraryBackupRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
         val sentencesButton = Button(this).apply {
             text = "Cümleler"
@@ -544,10 +651,26 @@ class MainActivity : AppCompatActivity() {
                 refreshTechnicalSources()
             }
         }
-        libraryModes.addView(sentencesButton, LinearLayout.LayoutParams(0, 88, 1f))
-        libraryModes.addView(glossaryButton, LinearLayout.LayoutParams(0, 88, 1f))
-        libraryModes.addView(addTermButton, LinearLayout.LayoutParams(0, 88, 1f))
-        libraryModes.addView(technicalButton, LinearLayout.LayoutParams(0, 88, 1f))
+        val exportButton = Button(this).apply {
+            text = "Yedekle"
+            textSize = 10f
+            isAllCaps = false
+            setOnClickListener { exportLibraryBackup() }
+        }
+        val importButton = Button(this).apply {
+            text = "Geri Yükle"
+            textSize = 10f
+            isAllCaps = false
+            setOnClickListener { importLibraryLauncher.launch("application/json") }
+        }
+        libraryModeRow.addView(sentencesButton, LinearLayout.LayoutParams(0, 88, 1f))
+        libraryModeRow.addView(glossaryButton, LinearLayout.LayoutParams(0, 88, 1f))
+        libraryModeRow.addView(addTermButton, LinearLayout.LayoutParams(0, 88, 1f))
+        libraryBackupRow.addView(technicalButton, LinearLayout.LayoutParams(0, 88, 1f))
+        libraryBackupRow.addView(exportButton, LinearLayout.LayoutParams(0, 88, 1f))
+        libraryBackupRow.addView(importButton, LinearLayout.LayoutParams(0, 88, 1f))
+        libraryModes.addView(libraryModeRow)
+        libraryModes.addView(libraryBackupRow)
         header.addView(libraryModes)
         pageLibrary.addView(header)
 
@@ -611,6 +734,34 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun libraryDatabasePath(): String = File(filesDir, "translation_memory.db").absolutePath
+
+    private fun exportLibraryBackup() {
+        thread {
+            try {
+                val bridge = Python.getInstance().getModule("engine_bridge")
+                val payload = bridge.callAttr(
+                    "translation_library_export_json",
+                    libraryDatabasePath(),
+                ).toString()
+                val output = File(getExternalFilesDir(null), "translation-library-${System.currentTimeMillis()}.json")
+                output.writeText(payload, Charsets.UTF_8)
+                runOnUiThread {
+                    val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", output)
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "application/json"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(Intent.createChooser(intent, "Çeviri kütüphanesini paylaş"))
+                    appendLog("[KÜTÜPHANE] Yedek oluşturuldu: ${output.name}")
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    Toast.makeText(this, "Kütüphane yedeklenemedi: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
 
     private fun refreshLibraryEntries() {
         if (!::libraryEntriesContainer.isInitialized) return
@@ -976,8 +1127,13 @@ class MainActivity : AppCompatActivity() {
         val source = item.optString("source")
         val translation = item.optString("translation")
         val status = item.optString("status", "legacy")
+        val scope = item.optString("scope")
         val statusLabel = when (status) {
-            "approved" -> "ONAYLI • Diğer oyunlarda kullanılabilir"
+            "approved" -> if (scope.startsWith("library:global:")) {
+                "ONAYLI • Diğer oyunlarda kullanılabilir"
+            } else {
+                "ONAYLI • Bu motor/model için"
+            }
             "machine" -> "OTOMATİK • Kontrol bekliyor"
             else -> "ESKİ KAYIT • Dil kapsamı bilinmiyor"
         }
@@ -1469,6 +1625,7 @@ class MainActivity : AppCompatActivity() {
             "ARCHIVE_ERR", "STORAGE_COPY" -> "📂 APK DOSYASINI YENİDEN SEÇ"
             "MODEL_IMPORT" -> "🧠 MODEL ZIP DOSYASINI YENİDEN SEÇ"
             "ENGINE_ERR" -> "ℹ DESTEKLENEN MOTOR BİLGİSİNİ GÖR"
+            "TRANSLATION_ERR" -> "📋 TANI GÜNLÜĞÜNÜ AÇ (OTOMATİK ONARIM YOK)"
             else -> "🔧 TEMİZ ÇALIŞMA ALANIYLA TEKRAR DENE"
         }
         if (::diagnosticsSummaryText.isInitialized) {
@@ -1478,6 +1635,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun runAutoFixAndRetry() {
+        if (lastErrorCode == "TRANSLATION_ERR") {
+            errorSolverCard.visibility = View.GONE
+            appendLog("[DURDURULDU] Gerçek çeviri doğrulanmadı; otomatik onarım veya APK oluşturma yapılmadı.")
+            switchTab(4)
+            Toast.makeText(this, "Gerçek çeviri üretilmedi; APK oluşturulmadı. Otomatik düzeltme uygulanmadı.", Toast.LENGTH_LONG).show()
+            return
+        }
+
         errorSolverCard.visibility = View.GONE
         appendLog("[ONARIM] Otomatik hata çözücü başlatıldı (Kod: $lastErrorCode)...")
 
@@ -1631,7 +1796,7 @@ class MainActivity : AppCompatActivity() {
         val modelName = "toz-cevir-1-android-onnx"
         val modelsDir = File(filesDir, "ai_models")
         val installedDir = File(modelsDir, modelName)
-        if (installedDir.exists() && File(installedDir, "config.json").exists()) {
+        if (modelKind(installedDir)?.startsWith("ONNX") == true) {
             selectedOfflineModelName = modelName
             refreshInstalledModelsList()
             Toast.makeText(this, "Töz-Çevir-1 zaten yüklü.", Toast.LENGTH_SHORT).show()
@@ -1679,6 +1844,10 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
+                val digest = sha256(zipFile)
+                if (digest != "3fbe6ab0bcf6b0d7d5f3c02f6108efe0d3b5bc5a0ac23cfa897e89484f5b1a5f") {
+                    throw IllegalStateException("İndirilen model paketi checksum doğrulamasından geçmedi.")
+                }
 
                 val bridge = Python.getInstance().getModule("engine_bridge")
                 val manager = bridge.callAttr("OfflineModelManager", modelsDir.absolutePath)
@@ -1691,7 +1860,7 @@ class MainActivity : AppCompatActivity() {
                     hideLoading()
                     btnTestModel.isEnabled = true
                     refreshInstalledModelsList()
-                    modelsDescText.text = "Töz-Çevir-1 indirildi. Kullanımdan önce gerçek çeviri testi yapın."
+                    modelsDescText.text = "Töz-Çevir-1 dosyaları indirildi. Çalıştığı henüz doğrulanmadı; önce model testini çalıştırın."
                     appendLog("[MODEL] Töz-Çevir-1 paketi indirildi ve dosya yapısı doğrulandı.")
                     Toast.makeText(this, "Töz-Çevir-1 yüklendi. Şimdi test edebilirsiniz.", Toast.LENGTH_LONG).show()
                 }
@@ -1718,7 +1887,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         btnTestModel.isEnabled = false
-        modelsDescText.text = "Model test ediliyor: gerçek İngilizce → Türkçe çeviri deneniyor..."
+        modelsDescText.text = "Model oturumu yükleniyor ve örnek girdi üzerinde çıkarım çalıştırılıyor..."
         appendLog("[MODEL TEST] $modelName için gerçek çeviri testi başlatıldı.")
         thread {
             try {
@@ -1728,7 +1897,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     modelsDescText.text = result
                     appendLog("[MODEL TEST BAŞARILI] $result")
-                    Toast.makeText(this, "Model gerçek çeviri üretti.", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Model çıkarımı tamamlandı; örnek çıktıyı gözden geçirin.", Toast.LENGTH_LONG).show()
                     btnTestModel.isEnabled = true
                 }
             } catch (e: Exception) {
@@ -2160,11 +2329,11 @@ class MainActivity : AppCompatActivity() {
         modelsListContainer.removeAllViews()
         val modelsDir = File(filesDir, "ai_models")
         val folders = if (modelsDir.exists()) {
-            modelsDir.listFiles()?.filter { it.isDirectory } ?: emptyList()
+            modelsDir.listFiles()?.filter { it.isDirectory && modelKind(it) != null } ?: emptyList()
         } else emptyList()
 
         val models = if (folders.isNotEmpty()) folders else {
-            if (modelsDir.exists() && (modelsDir.listFiles()?.isNotEmpty() == true)) listOf(modelsDir) else emptyList()
+            if (modelKind(modelsDir) != null) listOf(modelsDir) else emptyList()
         }
 
         if (models.isEmpty()) {
@@ -2247,7 +2416,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             val sizeTv = TextView(this).apply {
-                text = "Boyut: $sizeMb MB • Seçmek için dokunun"
+                text = "${modelKind(dir)} • $sizeMb MB • Çalışma testi gerekli"
                 textSize = 11f
                 setPadding(0, 4, 0, 0)
                 setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
@@ -2275,6 +2444,43 @@ class MainActivity : AppCompatActivity() {
             modelsListContainer.addView(card)
         }
     }
+
+    private fun modelKind(dir: File): String? {
+        if (!dir.isDirectory) return null
+        val files = dir.walkTopDown().filter { it.isFile }.toList()
+        val onnxFiles = files.filter { it.extension.equals("onnx", ignoreCase = true) }
+        val hasEncoder = onnxFiles.any { it.name.contains("encoder", ignoreCase = true) }
+        val hasDecoder = onnxFiles.any {
+            it.name.contains("decoder", ignoreCase = true) &&
+                !it.name.contains("with_past", ignoreCase = true)
+        }
+        val hasTozTokenizer = files.any { it.name == "tokenizer.model" } &&
+            files.filter { it.name.equals("config.json", ignoreCase = true) }.any { config ->
+                runCatching {
+                    org.json.JSONObject(config.readText()).optString("model") == "TozAI/Toz-Cevir-1"
+                }.getOrDefault(false)
+            }
+        val hasJsonTokenizer = files.any {
+            it.name.equals("vocab.json", ignoreCase = true) ||
+                it.name.equals("tokenizer.json", ignoreCase = true)
+        }
+        if (hasEncoder && hasDecoder && (hasTozTokenizer || hasJsonTokenizer)) {
+            return "ONNX çeviri modeli bulundu; gerçek çıkarım testi gerekli"
+        }
+        val hasDictionary = files.filter { it.extension.equals("json", ignoreCase = true) }.any { file ->
+            runCatching {
+                val json = org.json.JSONObject(file.readText())
+                val keys = json.keys()
+                var allStrings = json.length() > 0
+                while (keys.hasNext()) {
+                    if (json.opt(keys.next()) !is String) allStrings = false
+                }
+                allStrings
+            }.getOrDefault(false)
+        }
+        return if (hasDictionary) "Sözlük eşlemesi; yapay zekâ modeli değil" else null
+    }
+
         private fun makeRoundedCard(fillHex: String, strokeHex: String, radiusDp: Float = 22f): GradientDrawable {
         return GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
@@ -2554,6 +2760,7 @@ class MainActivity : AppCompatActivity() {
             } catch (e: Exception) {
                 val rawErr = e.message ?: "Bilinmeyen hata oluştu."
                 val code = when {
+                    rawErr.contains("Gerçek çeviri çıktısı yok") || rawErr.contains("Gerçek Türkçe çeviri") -> "TRANSLATION_ERR"
                     rawErr.contains("Model Seçilmedi") -> "NO_MODEL"
                     rawErr.contains("Çevrimdışı Model") || rawErr.contains("ONNX") || rawErr.contains("tokenizer", true) -> "MODEL_ERR"
                     rawErr.contains("Bozuk Arşiv") || rawErr.contains("BadZipFile") -> "ARCHIVE_ERR"
@@ -2567,7 +2774,12 @@ class MainActivity : AppCompatActivity() {
                     isTranslating = false
                     rootContainer.keepScreenOn = false
                     btnStart.isEnabled = true
-                    updateProgress(0, "İşlem durdu — Hata Çözücü hazır", "Ne Yapılıyor: Hata analiz edildi. Aşağıdaki turuncu butona basarak otomatik onarın.")
+                    val progressTitle = if (code == "TRANSLATION_ERR") {
+                        "Çeviri doğrulanmadı — APK oluşturulmadı"
+                    } else {
+                        "İşlem durdu — hata ayrıntıları hazır"
+                    }
+                    updateProgress(0, progressTitle, rawErr)
                     showErrorSolver(code, "Çeviri İşlemi Durduruldu", rawErr)
                     appendLog("[HATA] $rawErr")
                 }

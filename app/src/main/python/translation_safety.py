@@ -45,9 +45,9 @@ def _allowed_change(path, engine, engine_root):
             and parts[1] in ("turkish", "x-turkish")
             and path.lower().endswith(".rpy")
         )
-    if engine in ("HTML / RPG Maker MV-MZ", "TyranoScript / HTML", "JSON tabanlı görsel roman", "HTML"):
+    if engine in ("HTML / RPG Maker MV-MZ", "TyranoScript / HTML", "JSON tabanlı görsel roman", "HTML", "Unity / metin / CSV"):
         return bool(root and _inside(path, root)
-                    and os.path.splitext(path)[1].lower() in (".html", ".htm", ".json", ".ks"))
+                    and os.path.splitext(path)[1].lower() in (".html", ".htm", ".json", ".ks", ".txt", ".csv", ".properties", ".po"))
     if engine == "Kirikiri2 (.xp3)":
         # Kirikiri translation output is a newly generated patch archive;
         # source XP3 archives and all original game files remain immutable.

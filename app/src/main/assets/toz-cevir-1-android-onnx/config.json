@@ -1,0 +1,19 @@
+{
+  "model": "TozAI/Toz-Cevir-1",
+  "revision": "v1.0.0",
+  "source_language": "en",
+  "target_language": "tr",
+  "target_tag_id": 5,
+  "reverse_target_tag_id": 4,
+  "pad_token_id": 0,
+  "unk_token_id": 1,
+  "decoder_start_token_id": 2,
+  "eos_token_id": 3,
+  "vocab_size": 32000,
+  "max_source_tokens": 254,
+  "encoder_file": "encoder.int8.onnx",
+  "decoder_file": "decoder.int8.onnx",
+  "encoder_fallback_file": "encoder.onnx",
+  "decoder_fallback_file": "decoder.onnx",
+  "tokenizer_file": "tokenizer.model"
+}

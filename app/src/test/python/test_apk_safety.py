@@ -86,6 +86,46 @@ class SafeApkExtractionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 engine_bridge._safe_extract_apk(apk, out)
 
+    def test_translation_rejects_identity_output_instead_of_reporting_success(self):
+        with tempfile.TemporaryDirectory() as temp:
+            apk = os.path.join(temp, "game.apk")
+            work = os.path.join(temp, "work")
+            with zipfile.ZipFile(apk, "w") as archive:
+                archive.writestr("AndroidManifest.xml", "manifest")
+                archive.writestr("assets/www/index.html", "<p>Hello there!</p>")
+
+            with patch.object(engine_bridge, "translate_text_list", side_effect=lambda values, **kwargs: list(values)), \
+                    patch.object(engine_bridge, "repack_and_sign_apk") as repack:
+                with self.assertRaisesRegex(RuntimeError, "Gerçek çeviri çıktısı yok"):
+                    engine_bridge.start_apk_translation(
+                        apk, os.path.join(temp, "output.apk"), work_dir=work
+                    )
+
+            repack.assert_not_called()
+
+    def test_translation_reports_success_only_after_persistent_text_change(self):
+        with tempfile.TemporaryDirectory() as temp:
+            apk = os.path.join(temp, "game.apk")
+            work = os.path.join(temp, "work")
+            with zipfile.ZipFile(apk, "w") as archive:
+                archive.writestr("AndroidManifest.xml", "manifest")
+                archive.writestr("assets/www/index.html", "<p>Hello there!</p>")
+
+            with patch.object(
+                engine_bridge,
+                "translate_text_list",
+                side_effect=lambda values, **kwargs: ["Merhaba dünya!" for _ in values],
+            ), patch.object(engine_bridge, "repack_and_sign_apk") as repack:
+                summary = engine_bridge.start_apk_translation(
+                    apk, os.path.join(temp, "output.apk"), work_dir=work
+                )
+
+            self.assertIn("1 farklı çeviri sonucu", summary)
+            self.assertIn("APK imzalama/doğrulama bekliyor", summary)
+            repack.assert_called_once()
+            with open(os.path.join(work, "assets/www/index.html"), encoding="utf-8") as handle:
+                self.assertIn("Merhaba dünya!", handle.read())
+
 
 if __name__ == "__main__":
     unittest.main()

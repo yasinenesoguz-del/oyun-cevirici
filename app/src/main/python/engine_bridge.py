@@ -168,6 +168,41 @@ def is_library_player_text(value, allow_single_word=False):
         return False
     return bool(re.search(r"[A-Za-z]", text))
 
+
+def _approved_glossary_source_matches(text, glossary_terms):
+    for item in glossary_terms:
+        if item.get("category") not in ("name", "fixed"):
+            continue
+        source = str(item.get("src_term", "")).strip()
+        if not source:
+            continue
+        flags = 0 if item.get("case_sensitive") else re.IGNORECASE
+        if re.search(rf"(?<!\w){re.escape(source)}(?!\w)", text, flags):
+            return True
+    return False
+
+
+def _matches_approved_glossary(source, translated, glossary_terms):
+    if not glossary_terms:
+        return True
+    for item in glossary_terms:
+        if item.get("category") not in ("name", "fixed"):
+            continue
+        source_term = str(item.get("src_term", "")).strip()
+        target_term = str(item.get("dst_term", "")).strip()
+        if not source_term or not target_term:
+            continue
+        flags = 0 if item.get("case_sensitive") else re.IGNORECASE
+        occurrences = len(re.findall(rf"(?<!\w){re.escape(source_term)}(?!\w)", source, flags))
+        if occurrences:
+            target_occurrences = len(
+                re.findall(rf"(?<!\w){re.escape(target_term)}(?!\w)", translated, re.IGNORECASE)
+            )
+            if target_occurrences < occurrences:
+                return False
+    return True
+
+
 class TranslationMemoryDB:
     def __init__(self, db_path):
         os.makedirs(os.path.dirname(db_path), exist_ok=True)
@@ -221,7 +256,7 @@ class TranslationMemoryDB:
         payload = f"{scope}\\0{text}"
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
-    def get_many(self, texts, scope=""):
+    def get_many(self, texts, scope="", glossary_terms=None):
         """Fetch exact-scope hits plus explicitly approved language-pair global entries."""
         found = {}
         hash_to_text = {}
@@ -254,6 +289,16 @@ class TranslationMemoryDB:
                 rows = self.conn.execute(sql, batch).fetchall()
                 for digest, translated in rows:
                     source = hash_to_text.get(digest)
+                    if (
+                        source is None or not isinstance(translated, str)
+                        or not translated.strip()
+                        or translated.strip().casefold() == source.strip().casefold()
+                    ):
+                        continue
+                    if source is not None and not _matches_approved_glossary(
+                        source, translated, glossary_terms or ()
+                    ):
+                        continue
                     if source is not None and (source not in found or approved_only):
                         # Exact game/model scope always wins over global suggestions.
                         if source not in found:
@@ -341,50 +386,204 @@ def translation_library_list_json(db_path, query="", status_filter="all", limit=
         limit = max(1, min(int(limit), 500))
         query = str(query or "").strip()
         status_filter = str(status_filter or "all")
-        where = []
-        args = []
-        if query:
-            where.append("(src LIKE ? OR dst LIKE ?)")
-            args.extend([f"%{query}%", f"%{query}%"])
-        if status_filter in ("approved", "machine", "legacy"):
-            where.append("status=?")
-            args.append(status_filter)
-        clause = (" WHERE " + " AND ".join(where)) if where else ""
-        visible = "scope NOT LIKE 'library:global:%'"
-        total = db.conn.execute(f"SELECT COUNT(*) FROM translations WHERE {visible}").fetchone()[0]
-        approved = db.conn.execute(
-            f"SELECT COUNT(*) FROM translations WHERE {visible} AND status='approved'"
-        ).fetchone()[0]
-        machine = db.conn.execute(
-            f"SELECT COUNT(*) FROM translations WHERE {visible} AND status='machine'"
-        ).fetchone()[0]
-        legacy = db.conn.execute(
-            f"SELECT COUNT(*) FROM translations WHERE {visible} AND status='legacy'"
-        ).fetchone()[0]
         rows = db.conn.execute(
-            "SELECT src_hash, src, dst, scope, status, origin, updated_at FROM translations WHERE "
-            + visible + (" AND " + " AND ".join(where) if where else "")
-            + " ORDER BY updated_at DESC, src COLLATE NOCASE",
-            args
+            """SELECT src_hash, src, dst, scope, status, origin, updated_at
+               FROM translations
+               ORDER BY updated_at DESC, src COLLATE NOCASE"""
         ).fetchall()
-        # Hide historical technical/resource strings without deleting user data.
-        rows = [row for row in rows
-                if is_library_player_text(row[1] or "")
-                and is_library_player_text(row[2] or "", allow_single_word=True)
-                and (row[1] or "").strip().casefold() != (row[2] or "").strip().casefold()]
+        # Show imported, cross-game records too, but avoid duplicating a scoped
+        # entry when it represents the same source, language pair, and translation.
+        player_rows = [
+            row for row in rows
+            if is_library_player_text(row[1] or "")
+            and is_library_player_text(row[2] or "", allow_single_word=True)
+            and (row[1] or "").strip().casefold() != (row[2] or "").strip().casefold()
+        ]
+        scoped_entries = set()
+        for row in player_rows:
+            scope = row[3] or ""
+            pair_match = re.search(r":source=([^:]+):target=([^:]+)", scope)
+            if pair_match and not scope.startswith("library:global:"):
+                scoped_entries.add((
+                    (row[1] or "").strip().casefold(),
+                    pair_match.group(1).casefold(),
+                    pair_match.group(2).casefold(),
+                    (row[2] or "").strip().casefold(),
+                ))
+        visible_rows = []
+        for row in player_rows:
+            scope = row[3] or ""
+            pair_match = re.search(r":source=([^:]+):target=([^:]+)", scope)
+            if scope.startswith("library:global:") and pair_match and (
+                (row[1] or "").strip().casefold(),
+                pair_match.group(1).casefold(),
+                pair_match.group(2).casefold(),
+                (row[2] or "").strip().casefold(),
+            ) in scoped_entries:
+                continue
+            visible_rows.append(row)
+
+        total = len(visible_rows)
+        approved = sum(1 for row in visible_rows if row[4] == "approved")
+        machine = sum(1 for row in visible_rows if row[4] == "machine")
+        legacy = sum(1 for row in visible_rows if row[4] == "legacy")
+        if query:
+            query_folded = query.casefold()
+            visible_rows = [
+                row for row in visible_rows
+                if query_folded in (row[1] or "").casefold()
+                or query_folded in (row[2] or "").casefold()
+            ]
+        if status_filter in ("approved", "machine", "legacy"):
+            visible_rows = [row for row in visible_rows if row[4] == status_filter]
         payload = {
-            "total": len(rows),
-            "approved": sum(1 for row in rows if row[4] == "approved"),
-            "machine": sum(1 for row in rows if row[4] == "machine"),
-            "legacy": sum(1 for row in rows if row[4] == "legacy"),
+            "total": total,
+            "approved": approved,
+            "machine": machine,
+            "legacy": legacy,
             "entries": [
                 {"hash": row[0], "source": row[1] or "", "translation": row[2] or "",
                  "scope": row[3] or "", "status": row[4] or "legacy",
                  "origin": row[5] or "legacy", "updated_at": int(row[6] or 0)}
-                for row in rows[:limit]
+                for row in visible_rows[:limit]
             ]
         }
         return json.dumps(payload, ensure_ascii=False)
+    finally:
+        db.close()
+
+
+def translation_library_export_json(db_path):
+    """Export approved reusable entries and glossary terms as a portable JSON backup."""
+    db = TranslationMemoryDB(db_path)
+    try:
+        rows = db.conn.execute(
+            """SELECT src, dst, scope, status, origin, updated_at
+               FROM translations
+               WHERE status='approved' AND scope LIKE 'library:global:%'
+               ORDER BY updated_at DESC, src COLLATE NOCASE"""
+        ).fetchall()
+        rows = [row for row in rows
+                if (row[0] or "").strip().casefold() != (row[1] or "").strip().casefold()]
+        terms = db.conn.execute(
+            """SELECT src_term, dst_term, source_lang, target_lang, scope, category,
+                      case_sensitive, status, context, origin, updated_at
+               FROM glossary_terms
+               ORDER BY updated_at DESC, src_term COLLATE NOCASE"""
+        ).fetchall()
+        payload = {
+            "format": "red-game-translate-library-v1",
+            "exported_at": int(time.time()),
+            "translations": [
+                {"source": row[0], "translation": row[1], "scope": row[2],
+                 "status": row[3], "origin": row[4], "updated_at": int(row[5] or 0)}
+                for row in rows
+            ],
+            "glossary": [
+                {"source": row[0], "translation": row[1], "source_lang": row[2],
+                 "target_lang": row[3], "scope": row[4], "category": row[5],
+                 "case_sensitive": bool(row[6]), "status": row[7],
+                 "context": row[8], "origin": row[9], "updated_at": int(row[10] or 0)}
+                for row in terms
+            ],
+        }
+        return json.dumps(payload, ensure_ascii=False, indent=2)
+    finally:
+        db.close()
+
+
+def translation_library_import_json(db_path, payload_text):
+    """Import a v1 library backup without accepting unknown package shapes or empty translations."""
+    if not isinstance(payload_text, str) or len(payload_text.encode("utf-8")) > 10 * 1024 * 1024:
+        raise ValueError("Kütüphane yedeği 10 MB sınırını aşıyor veya metin biçiminde değil.")
+    try:
+        payload = json.loads(payload_text)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("Kütüphane dosyası geçerli JSON değil.") from exc
+    if not isinstance(payload, dict) or payload.get("format") != "red-game-translate-library-v1":
+        raise ValueError("Desteklenmeyen kütüphane yedeği biçimi.")
+    translations = payload.get("translations", [])
+    glossary = payload.get("glossary", [])
+    if not isinstance(translations, list) or not isinstance(glossary, list):
+        raise ValueError("Kütüphane yedeğinin kayıt listeleri geçersiz.")
+    language_code = re.compile(r"^[a-z]{2,3}(?:-[A-Z]{2})?$")
+
+    db = TranslationMemoryDB(db_path)
+    imported_translations = 0
+    imported_glossary = 0
+    try:
+        now = int(time.time())
+        for item in translations[:10000]:
+            if not isinstance(item, dict):
+                continue
+            source = str(item.get("source", "")).strip()
+            target = str(item.get("translation", "")).strip()
+            if (
+                not source or not target or len(source) > 1200 or len(target) > 1200
+                or source.casefold() == target.casefold()
+            ):
+                continue
+            match = re.search(r":source=([^:]+):target=([^:]+)", str(item.get("scope", "")))
+            source_lang = match.group(1) if match else "en"
+            target_lang = match.group(2) if match else "tr"
+            if not language_code.fullmatch(source_lang) or not language_code.fullmatch(target_lang):
+                continue
+            global_scope = f"library:global:source={source_lang}:target={target_lang}"
+            db.conn.execute(
+                """INSERT INTO translations
+                   (src_hash, src, dst, scope, status, origin, updated_at)
+                   VALUES (?, ?, ?, ?, 'approved', 'imported', ?)
+                   ON CONFLICT(src_hash) DO UPDATE SET
+                     dst=excluded.dst, scope=excluded.scope, status='approved',
+                     origin='imported', updated_at=excluded.updated_at""",
+                (db._hash(source, global_scope), source, target, global_scope, now),
+            )
+            imported_translations += 1
+
+        for item in glossary[:5000]:
+            if not isinstance(item, dict):
+                continue
+            source = str(item.get("source", "")).strip()
+            target = str(item.get("translation", "")).strip()
+            source_lang = str(item.get("source_lang", "en")).strip() or "en"
+            target_lang = str(item.get("target_lang", "tr")).strip() or "tr"
+            scope = str(item.get("scope", "global"))
+            category = str(item.get("category", "contextual"))
+            if not source or not target or len(source) > 160 or len(target) > 240:
+                continue
+            if scope not in ("global", "game") or category not in ("name", "fixed", "contextual"):
+                continue
+            if not language_code.fullmatch(source_lang) or not language_code.fullmatch(target_lang):
+                continue
+            status = "approved" if item.get("status") == "approved" else "machine"
+            context = str(item.get("context", ""))[:500]
+            existing = db.conn.execute(
+                """SELECT id FROM glossary_terms
+                   WHERE src_term=? AND source_lang=? AND target_lang=? AND scope=? AND category=? AND context=? LIMIT 1""",
+                (source, source_lang, target_lang, scope, category, context),
+            )
+            term_id = existing.fetchone()
+            if term_id is None:
+                db.conn.execute(
+                    """INSERT INTO glossary_terms
+                       (src_term, dst_term, source_lang, target_lang, scope, category,
+                        case_sensitive, status, context, origin, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'imported', ?)""",
+                    (source, target, source_lang, target_lang, scope, category,
+                     int(bool(item.get("case_sensitive", False))), status, context, now),
+                )
+            else:
+                db.conn.execute(
+                    """UPDATE glossary_terms SET dst_term=?, case_sensitive=?, status=?,
+                       origin='imported', updated_at=? WHERE id=?""",
+                    (target, int(bool(item.get("case_sensitive", False))), status, now, term_id[0]),
+                )
+            imported_glossary += 1
+        db.conn.commit()
+        return json.dumps({
+            "imported_translations": imported_translations,
+            "imported_glossary": imported_glossary,
+        }, ensure_ascii=False)
     finally:
         db.close()
 
@@ -436,6 +635,8 @@ def translation_library_update(db_path, src_hash, translated, approved=True):
         if row is None:
             return False
         source, scope = row
+        if source.strip().casefold() == translated.casefold():
+            raise ValueError("Kaynakla aynı metin gerçek çeviri değildir ve onaylanamaz.")
         pair_match = re.search(r":source=([^:]+):target=([^:]+)", scope or "")
         # Legacy rows have no recoverable language scope; editing them must not
         # falsely mark them reusable across games.
@@ -445,14 +646,18 @@ def translation_library_update(db_path, src_hash, translated, approved=True):
             "UPDATE translations SET dst=?, status=?, origin='user', updated_at=? WHERE src_hash=?",
             (translated, status, now, str(src_hash))
         )
-        if approved and pair_match:
+        if pair_match:
             global_scope = f"library:global:source={pair_match.group(1)}:target={pair_match.group(2)}"
-            db.conn.execute(
-                """INSERT OR REPLACE INTO translations
-                   (src_hash, src, dst, scope, status, origin, updated_at)
-                   VALUES (?, ?, ?, ?, 'approved', 'user', ?)""",
-                (db._hash(source, global_scope), source, translated, global_scope, now)
-            )
+            global_hash = db._hash(source, global_scope)
+            if approved:
+                db.conn.execute(
+                    """INSERT OR REPLACE INTO translations
+                       (src_hash, src, dst, scope, status, origin, updated_at)
+                       VALUES (?, ?, ?, ?, 'approved', 'user', ?)""",
+                    (global_hash, source, translated, global_scope, now)
+                )
+            else:
+                db.conn.execute("DELETE FROM translations WHERE src_hash=?", (global_hash,))
         db.conn.commit()
         return True
     finally:
@@ -641,6 +846,18 @@ def diagnose_exception(exc):
     raw = str(exc)
     err_type = type(exc).__name__
 
+    if any(marker in raw for marker in (
+        "Gerçek Türkçe çeviri üretilmedi",
+        "çevrilebilir oyun metni çıkarılamadı",
+        "hiçbir metni kaynak metinden farklı çevirmedi",
+        "kalıcı bir değişiklik oluşmadı",
+    )):
+        return (
+            "[HATA TÜRÜ: Gerçek çeviri çıktısı yok]\n"
+            f"• SEBEP: {raw}\n"
+            "• SONUÇ: APK yeniden paketlenmedi veya imzalanmadı; değişmemiş dosya başarı olarak sunulmadı.\n"
+            "• YAPILACAK: Çevrilebilir metin içeren bir oyun ve kullanılabilir bir çeviri motoru seçin. Model çıkarım testi yalnızca çıktı üretildiğini kontrol eder; Türkçe kalitesini doğrulamaz."
+        )
     if isinstance(exc, zipfile.BadZipFile) or "not a zip file" in raw.lower():
         return (
             f"[HATA TÜRÜ: Bozuk Arşiv ({err_type})]\n"
@@ -794,6 +1011,12 @@ class OfflineModelManager:
 
     def import_model_zip(self, zip_path):
         """Safely extract and structurally validate a model package before activating it."""
+        max_package_size = 2 * 1024 * 1024 * 1024
+        max_file_size = 1 * 1024 * 1024 * 1024
+        max_entries = 2000
+        max_ratio = 1000
+        if os.path.getsize(zip_path) > max_package_size:
+            raise ValueError("Model ZIP paketi 2 GB sınırını aşıyor.")
         base_name = os.path.splitext(os.path.basename(zip_path))[0]
         if base_name == "imported_model":
             base_name = "opus_mt_en_tr"
@@ -809,7 +1032,11 @@ class OfflineModelManager:
 
         try:
             with zipfile.ZipFile(zip_path, "r") as zf:
-                for info in zf.infolist():
+                members = zf.infolist()
+                if len(members) > max_entries:
+                    raise ValueError("Model ZIP paketi 2000 dosya sınırını aşıyor.")
+                total_size = 0
+                for info in members:
                     normalized = info.filename.replace("\\", "/")
                     parts = normalized.split("/")
                     if (
@@ -821,6 +1048,15 @@ class OfflineModelManager:
                     mode = (info.external_attr >> 16) & 0xFFFF
                     if stat.S_ISLNK(mode):
                         raise ValueError(f"ZIP sembolik bağlantı içeriyor: {info.filename}")
+                    if info.file_size > max_file_size:
+                        raise ValueError(f"Model ZIP içindeki dosya izin verilen boyutu aşıyor: {info.filename}")
+                    total_size += info.file_size
+                    if total_size > max_package_size:
+                        raise ValueError("Model ZIP açıldığında 2 GB sınırını aşıyor.")
+                    if info.file_size and info.compress_size == 0:
+                        raise ValueError(f"Model ZIP girdisinin sıkıştırma boyutu geçersiz: {info.filename}")
+                    if info.file_size and info.compress_size and info.file_size / info.compress_size > max_ratio:
+                        raise ValueError(f"Model ZIP girdisi şüpheli sıkıştırma oranına sahip: {info.filename}")
 
                     destination = os.path.realpath(os.path.join(staging_dir, *parts))
                     if os.path.commonpath((os.path.realpath(staging_dir), destination)) != os.path.realpath(staging_dir):
@@ -1280,7 +1516,7 @@ def _translate_online_batch_resilient(batch_items, source_lang='en', target_lang
     return results
 
 
-def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google"):
+def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google", model_manager=None):
     if not lines:
         return []
     input_lines = list(lines)
@@ -1333,7 +1569,8 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
         return input_lines
 
     tm_db = TranslationMemoryDB(db_path)
-    manager = None
+    manager = model_manager
+    owns_manager = model_manager is None
     started_at = time.monotonic()
 
     try:
@@ -1364,7 +1601,12 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
         unique_lines = list(dict.fromkeys(lines))
         engine_scope = model_name if mode == "offline" and model_name else provider
         cache_scope = f"{mode}:{engine_scope}:source={source_lang}:target={target_lang}"
-        cached_map = tm_db.get_many(unique_lines, scope=cache_scope)
+        enforceable_glossary = [
+            item for item in glossary_terms if item.get("category") in ("name", "fixed")
+        ]
+        cached_map = tm_db.get_many(
+            unique_lines, scope=cache_scope, glossary_terms=enforceable_glossary
+        )
 
         to_translate = []
         new_pairs = {}
@@ -1378,7 +1620,11 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                 cached_map[u_line] = u_line
                 continue
             low = stripped.lower()
-            if source_lang == "en" and target_lang == "tr" and low in COMMON_GAME_TERMS:
+            if (
+                source_lang == "en" and target_lang == "tr"
+                and low in COMMON_GAME_TERMS
+                and not _approved_glossary_source_matches(u_line, enforceable_glossary)
+            ):
                 tr_term = COMMON_GAME_TERMS[low]
                 cached_map[u_line] = tr_term
                 new_pairs[u_line] = tr_term
@@ -1413,8 +1659,10 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                     "Çevrimdışı yapay zekâ modeli yükleniyor...",
                     "Ne Yapılıyor: ONNX encoder/decoder oturumları hazırlanıyor; modelin gerçek çıkarım süresi ölçülüyor."
                 )
-                manager = OfflineModelManager(models_dir)
-                manager.load_active_model(model_name)
+                if manager is None:
+                    manager = OfflineModelManager(models_dir)
+                if not manager.encoder_path and not manager.simple_dict:
+                    manager.load_active_model(model_name)
                 chunk_size = 8
                 completed = 0
 
@@ -1492,7 +1740,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
         return [translated_by_source.get(line, line) if is_library_player_text(line) else line
                 for line in input_lines]
     finally:
-        if manager is not None:
+        if owns_manager and manager is not None:
             manager.close()
         tm_db.close()
 
@@ -1514,7 +1762,10 @@ def test_offline_model(models_dir, model_name=None):
             "Model dosyaları bulundu ancak örnek cümle çevrilmedi. "
             "Tokenizer, model mimarisi veya kaynak/hedef dil eşleşmiyor olabilir."
         )
-    return f"TEST BAŞARILI | Model: {os.path.basename(loaded_root)} | Girdi: {sample} | Çıktı: {result[0]}"
+    return (
+        f"ÇIKARIM TESTİ GEÇTİ (çeviri kalitesi/dil doğrulaması değildir) | "
+        f"Model: {os.path.basename(loaded_root)} | Girdi: {sample} | Çıktı: {result[0]}"
+    )
 
 
 def _find_engine_root(work_dir, candidates, extensions):
@@ -1574,7 +1825,7 @@ def _safe_extract_apk(apk_path, work_dir, log_cb=None):
                 raise ValueError("APK açıldığında 8 GB sınırını aşıyor; olası ZIP bombası veya aşırı büyük arşiv.")
             if info.file_size and info.compress_size == 0:
                 raise ValueError(f"Geçersiz sıkıştırma boyutu: {normalized[:100]}")
-            if info.compress_size and info.file_size / info.compress_size > 1000:
+            if info.compress_size and info.file_size / info.compress_size > 10000:
                 raise ValueError(f"Şüpheli sıkıştırma oranı nedeniyle dosya reddedildi: {normalized[:100]}")
 
         total_files = max(1, len(members))
@@ -1608,9 +1859,12 @@ def _safe_extract_apk(apk_path, work_dir, log_cb=None):
 
 
 def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/data/local/tmp/ceviri_work", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google"):
+    model_manager = None
     try:
         if mode == "offline" and (source_lang != "en" or target_lang != "tr"):
             raise ValueError("Seçilen çevrimdışı ONNX modelinin doğrulanmış dil çifti İngilizce → Türkçe. Diğer dil çiftleri için çevrimiçi motor seçin veya o dil çiftine ait bir model yükleyin.")
+        if mode == "offline":
+            model_manager = OfflineModelManager(models_dir)
         if os.path.exists(work_dir):
             shutil.rmtree(work_dir, ignore_errors=True)
         os.makedirs(work_dir, exist_ok=True)
@@ -1645,8 +1899,12 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
         )
         www_dir = _find_engine_root(
             work_dir,
-            ("assets/www", "www", "assets/html", "html", "game/www", "assets/data", "game/data", "assets/game", "game"),
-            (".html", ".htm", ".ks", ".json"),
+            (
+                "assets/www", "www", "assets/html", "html", "game/www",
+                "assets/data", "game/data", "assets/game", "game",
+                "assets/StreamingAssets", "assets/bin/Data/StreamingAssets",
+            ),
+            (".html", ".htm", ".ks", ".json", ".txt", ".csv", ".properties", ".po"),
         )
         # A Kirikiri APK often contains metadata JSON or loose assets beside
         # its XP3 archives. Detect the archive before the generic HTML scanner.
@@ -1656,8 +1914,10 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             for filename in files
         )
 
+        translation_stats = {"submitted": 0, "changed": 0}
+
         def translator_fn(lines):
-            return translate_text_list(
+            translated = translate_text_list(
                 lines,
                 mode=mode,
                 models_dir=models_dir,
@@ -1666,7 +1926,20 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
                 source_lang=source_lang,
                 target_lang=target_lang,
                 provider=provider,
+                model_manager=model_manager,
             )
+            if not isinstance(translated, (list, tuple)) or len(translated) != len(lines):
+                raise RuntimeError(
+                    f"Çeviri motoru {len(lines)} cümle için geçerli sonuç listesi döndürmedi."
+                )
+            if any(not isinstance(value, str) or not value.strip() for value in translated):
+                raise RuntimeError("Çeviri motoru boş veya metin olmayan çıktı döndürdü.")
+            translation_stats["submitted"] += len(lines)
+            translation_stats["changed"] += sum(
+                1 for source, target in zip(lines, translated)
+                if target.strip().casefold() != str(source).strip().casefold()
+            )
+            return list(translated)
 
         if renpy_dir:
             engine = "Ren'Py"
@@ -1732,6 +2005,15 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             else:
                 raise ValueError("Desteklenmeyen APK yapısı! Desteklenenler: Ren'Py, HTML/RPG Maker MV-MZ, TyranoScript, Kirikiri (.xp3), RPG Maker XP/VX/Ace.")
 
+        if translation_stats["submitted"] == 0:
+            raise ValueError(
+                "Desteklenen metin dosyası bulundu ancak çevrilebilir oyun metni çıkarılamadı; APK başarıyla çevrilmiş sayılmadı."
+            )
+        if translation_stats["changed"] == 0:
+            raise ValueError(
+                "Çeviri motoru hiçbir metni kaynak metinden farklı çevirmedi; imzasız veya değişmemiş APK başarı olarak sunulmayacak."
+            )
+
         engine_root = renpy_dir or www_dir or ""
         relative_engine_root = (
             os.path.relpath(engine_root, work_dir).replace(os.sep, "/")
@@ -1740,14 +2022,18 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
         integrity = audit_tree_changes(
             work_dir, original_manifest, engine, relative_engine_root
         )
+        if not integrity["changed"] and not integrity["added"]:
+            raise ValueError(
+                "Çeviri çıktısı hesaplandı ancak oyun dosyalarında kalıcı bir değişiklik oluşmadı; APK oluşturma durduruldu."
+            )
         _emit_progress(
             log_cb,
             82,
-            "Dosya bütünlüğü doğrulandı",
+            f"Çeviri dosyaları doğrulandı ({translation_stats['changed']} gerçek değişiklik)",
             (
                 f"Ne Yapılıyor: {integrity['unchanged']} orijinal dosya değişmeden kaldı; "
                 f"{len(integrity['changed'])} mevcut dosya ve {len(integrity['added'])} yeni çeviri dosyası "
-                "izin verilen kapsamda doğrulandı."
+                f"izin verilen kapsamda doğrulandı. {translation_stats['changed']} metin kaynak metinden farklı sonuç verdi."
             )
         )
 
@@ -1765,7 +2051,13 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             "Paketleme hazır, imzaya geçiliyor...",
             "Ne Yapılıyor: Dosya listesi hazırlandı; APK 4 bayt hizalanıp V2/V3 imzalanacak."
         )
-        return f"{engine} oyunu başarıyla Türkçeleştirildi."
+        return (
+            f"{engine} için {translation_stats['changed']} farklı çeviri sonucu "
+            f"{len(integrity['changed']) + len(integrity['added'])} oyun dosyasına yazıldı; APK imzalama/doğrulama bekliyor."
+        )
     except Exception as e:
         shutil.rmtree(work_dir, ignore_errors=True)
         raise RuntimeError(diagnose_exception(e))
+    finally:
+        if model_manager is not None:
+            model_manager.close()

@@ -7,6 +7,67 @@ from html_handler import process_html_game
 
 
 class HtmlEngineTests(unittest.TestCase):
+    def test_source_only_output_is_rejected_as_fake_translation(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "index.html"), "w", encoding="utf-8") as f:
+                f.write("<html><body><p>Hello there</p></body></html>")
+            with self.assertRaisesRegex(ValueError, "Gerçek Türkçe çeviri"):
+                process_html_game(root, lambda lines: list(lines))
+
+    def test_plain_text_properties_and_csv_are_processed(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "strings.properties"), "w", encoding="utf-8") as f:
+                f.write("# locale strings\nstart=Start the game\n")
+            with open(os.path.join(root, "dialogue.csv"), "w", encoding="utf-8", newline="") as f:
+                f.write("key,text\nwelcome,Welcome to the castle\n")
+            with open(os.path.join(root, "dialogue.txt"), "w", encoding="utf-8") as f:
+                f.write("Welcome to the castle.\nassets/images/background.png\nversion_2\n")
+
+            engine = process_html_game(
+                root,
+                lambda lines: ["TR:" + line for line in lines],
+            )
+
+            self.assertEqual(engine, "Unity / metin / CSV")
+            with open(os.path.join(root, "strings.properties"), "r", encoding="utf-8") as f:
+                self.assertIn("start=TR:Start the game", f.read())
+            with open(os.path.join(root, "dialogue.csv"), "r", encoding="utf-8") as f:
+                self.assertIn("TR:Welcome to the castle", f.read())
+                f.seek(0)
+                content = f.read()
+                self.assertIn("key,text", content)
+                self.assertIn("welcome,TR:Welcome to the castle", content)
+            with open(os.path.join(root, "dialogue.txt"), "r", encoding="utf-8") as f:
+                self.assertEqual(
+                    f.read(),
+                    "TR:Welcome to the castle.\nassets/images/background.png\nversion_2\n",
+                )
+
+    def test_po_only_translates_msgstr_values(self):
+        with tempfile.TemporaryDirectory() as root:
+            po_path = os.path.join(root, "game.po")
+            with open(po_path, "w", encoding="utf-8") as f:
+                f.write('msgid "Say \\"Welcome\\""\nmsgstr ""\n')
+
+            translated = []
+            process_html_game(
+                root,
+                lambda lines: (translated.extend(lines) or ["Türkçe çıktı"]),
+            )
+
+            with open(po_path, "r", encoding="utf-8") as f:
+                content = f.read()
+            self.assertEqual(translated, ['Say "Welcome"'])
+            self.assertIn('msgid "Say \\"Welcome\\""', content)
+            self.assertIn('msgstr "Türkçe çıktı"', content)
+
+    def test_metadata_only_html_cannot_be_reported_as_translated(self):
+        with tempfile.TemporaryDirectory() as root:
+            with open(os.path.join(root, "index.html"), "w", encoding="utf-8") as f:
+                f.write('<html><head><title>Game</title></head><body><script>var x=1;</script></body></html>')
+            with self.assertRaisesRegex(ValueError, "çevrilebilir oyun metni çıkarılamadı"):
+                process_html_game(root, lambda lines: lines)
+
     def test_json_only_visual_novel_is_identified(self):
         with tempfile.TemporaryDirectory() as root:
             with open(os.path.join(root, "scene.json"), "w", encoding="utf-8") as f:
