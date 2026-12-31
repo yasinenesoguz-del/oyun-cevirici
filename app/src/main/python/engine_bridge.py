@@ -738,7 +738,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
 
         detected_names = set()
         for ln in lines:
-            for match in re.findall(r'Character\\s*\\(\\s*["\\']([A-Z][a-zA-Z0-9_-]{1,20})["\\']', ln):
+            for match in re.findall(r'Character\s*\(\s*["\']([A-Z][a-zA-Z0-9_-]{1,20})["\']', ln):
                 detected_names.add(match)
 
         protector = TagAndNameProtector(extra_names=detected_names)
