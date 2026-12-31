@@ -42,23 +42,55 @@ def _should_skip_rpy_path(rel_path):
     return False
 
 
+ALLOWED_SINGLE_WORDS = {
+    "continue", "start", "load", "save", "auto", "skip", "history", "settings",
+    "preferences", "options", "controls", "audio", "music", "sound", "voice",
+    "volume", "display", "fullscreen", "windowed", "language", "gallery", "extras",
+    "credits", "help", "about", "return", "back", "next", "close", "cancel",
+    "confirm", "ok", "yes", "no", "exit", "quit", "pause", "resume", "restart",
+    "retry", "inventory", "items", "equipment", "skills", "status", "stats",
+    "map", "quests", "journal", "shop", "buy", "sell", "use", "equip", "drop",
+    "locked", "unlocked", "chapter", "episode", "day", "night", "morning",
+    "afternoon", "evening", "monday", "tuesday", "wednesday", "thursday",
+    "friday", "saturday", "sunday", "sleep", "rest", "work", "study", "talk",
+    "chat", "flirt", "kiss", "leave", "enter", "open", "look", "wait", "follow"
+}
+
+CODE_PATTERNS = re.compile(
+    r'^(?:[a-z]+_[a-z0-9_]+|[a-z]+[A-Z][a-zA-Z0-9]*|#[0-9a-fA-F]{3,8}|[0-9.+-]+|[a-zA-Z0-9_]+\.[a-zA-Z0-9_.]+)$'
+)
+
+
 def _is_translatable_game_text(text):
     s = text.strip()
-    if len(s) < 2 or len(s) > 450:
+    if len(s) < 2 or len(s) > 420:
         return False
     low = s.lower()
     if low.endswith(SKIP_EXTS) or low.startswith(SKIP_PREFIXES):
         return False
-    if "/" in s and " " not in s:
+    if "/" in s or "\\" in s or "=" in s or "::" in s:
+        return False
+    if CODE_PATTERNS.match(s):
         return False
     if re.fullmatch(r'[\d\s\W_]+', s):
         return False
-    if re.fullmatch(r'[a-zA-Z0-9_.-]+', s) and ("_" in s or "." in s or s.islower()):
-        return False
-    # En az bir harf içermeli
     if not re.search(r'[A-Za-z]', s):
         return False
+
+    clean_words = re.sub(r'\[[^\[\]]+\]|\{[^{}]+\}', '', s).strip()
+    words = [w for w in clean_words.split() if re.search(r'[A-Za-z]', w)]
+    if not words:
+        return False
+
+    if len(words) == 1:
+        w_clean = re.sub(r'[^a-zA-Z]', '', words[0]).lower()
+        return w_clean in ALLOWED_SINGLE_WORDS
+
+    if any(tok in s for tok in ("def ", "class ", "import ", "return ", "lambda ", "kwargs", "args")):
+        return False
+
     return True
+
 
 
 def _extract_rpa_archives(renpy_dir):
