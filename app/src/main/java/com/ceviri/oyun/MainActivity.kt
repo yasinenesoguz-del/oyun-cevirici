@@ -76,6 +76,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gameMetaText: TextView
     private lateinit var btnSelectApk: Button
     private lateinit var languageCard: LinearLayout
+    private lateinit var renpyMode: Spinner
     private lateinit var sourceLangSpinner: Spinner
     private lateinit var targetLangSpinner: Spinner
     private lateinit var onlineProviderSpinner: Spinner
@@ -1399,6 +1400,12 @@ class MainActivity : AppCompatActivity() {
         languageRow.addView(targetColumn)
         languageCard.addView(languageTitle)
         languageCard.addView(languageRow)
+        renpyMode = Spinner(this).apply {
+            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
+                listOf("Ren’Py • Otomatik", "Ren’Py • Bağımsız Türkçe", "Ren’Py • İngilizceyi Türkçeye yönlendir"))
+            setSelection(savedPrefs.getInt("renpy_mode", 0).coerceIn(0, 2))
+        }
+        languageCard.addView(renpyMode)
         pageTranslate.addView(languageCard)
 
         modeCard = LinearLayout(this).apply {
@@ -2671,6 +2678,7 @@ class MainActivity : AppCompatActivity() {
         val mode = if (modeGroup.checkedRadioButtonId == 2) "offline" else "online"
         val prefs = getSharedPreferences("red_game_prefs", Context.MODE_PRIVATE)
         prefs.edit()
+            .putInt("renpy_mode", renpyMode.selectedItemPosition)
             .putInt("source_lang_index", sourceLangSpinner.selectedItemPosition)
             .putInt("target_lang_index", targetLangSpinner.selectedItemPosition)
             .putInt("online_provider_index", onlineProviderSpinner.selectedItemPosition)
@@ -2679,6 +2687,7 @@ class MainActivity : AppCompatActivity() {
         val targetCode = languageOptions.getOrNull(targetLangSpinner.selectedItemPosition)?.second ?: "tr"
         val providerCode = if (onlineProviderSpinner.selectedItemPosition == 1) "mymemory" else "google"
         val providerName = if (providerCode == "mymemory") "MyMemory" else "Google Translate"
+        val activation = listOf("auto", "separate", "redirect").getOrElse(renpyMode.selectedItemPosition) { "auto" }
         val modelNameForRun = selectedOfflineModelName ?: ""
         if (mode == "offline" && (sourceCode != "en" || targetCode != "tr")) {
             showErrorSolver(
@@ -2733,7 +2742,7 @@ class MainActivity : AppCompatActivity() {
                     modelNameForRun,
                     sourceCode,
                     targetCode,
-                    providerCode
+                    providerCode, activation
                 ).toString()
 
                 updateProgress(88, "APK dijital olarak imzalanıyor...", "Ne Yapılıyor: 64-bit güvenlik sertifikası APK paketine yazılıyor.")

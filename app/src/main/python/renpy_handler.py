@@ -1,4 +1,6 @@
 import os
+import renpy_locales
+import renpy_fonts
 import re
 import zlib
 import struct
@@ -43,10 +45,10 @@ def _should_skip_rpy_path(rel_path):
     if "tl" in parts:
         tl_idx = parts.index("tl")
         if tl_idx + 1 < len(parts):
-            lang_folder = parts[tl_idx + 1]
+            lang_folder = parts[tl_idx + 1].replace("-", "_")
             if lang_folder in IGNORED_TL_LANGS:
                 return True
-            if lang_folder not in ("english", "turkish", "none"):
+            if lang_folder not in (*renpy_locales.LOCALES, "turkish", "none"):
                 return True
     return False
 
@@ -310,7 +312,7 @@ def _escape_renpy_str(s):
     )
 
 
-def process_renpy_game(renpy_dir, translator_fn, progress_cb=None):
+def process_renpy_game(renpy_dir, translator_fn, progress_cb=None, activation="auto"):
     """Ren'Py scriptlerini filtreler, çevirir ve yama dosyasını üretir."""
     use_x_prefix = os.path.basename(renpy_dir).startswith("x-")
     extracted_rpa_dir = _extract_rpa_archives(renpy_dir)
@@ -323,6 +325,43 @@ def process_renpy_game(renpy_dir, translator_fn, progress_cb=None):
     source_roots = [renpy_dir]
     if os.path.isdir(extracted_rpa_dir):
         source_roots.append(extracted_rpa_dir)
+    if use_x_prefix:
+        tl_dir = os.path.join(renpy_dir, "x-tl", "x-turkish")
+        init_filename = "x-00_auto_turkish.rpy"
+    else:
+        tl_dir = os.path.join(renpy_dir, "tl", "turkish")
+        init_filename = "00_auto_turkish.rpy"
+    os.makedirs(tl_dir, exist_ok=True)
+    names = set()
+    stats["characters"] = names
+    base = {}
+    for source_root in source_roots:
+        for folder, dirs, files in os.walk(source_root):
+            dirs[:] = [d for d in dirs if not d.startswith("_") and _strip_x_prefix(d) not in ("tl","renpy","common","cache")]
+            for name in sorted(files):
+                path = os.path.join(folder, name)
+                rel = os.path.relpath(path, source_root)
+                if not name.endswith(".rpyc") or _should_skip_rpy_path(rel):
+                    continue
+                try:
+                    base[path] = renpy_locales.base_texts(path, names)
+                except (ValueError, KeyError, TypeError, IndexError, AttributeError, zlib.error, struct.error):
+                    continue  # retain legacy opcode reader for other layouts
+    locale = renpy_locales.collect(source_roots)
+    if locale:
+        try:
+            content = renpy_locales.render(locale, translator_fn, _escape_renpy_str, stats, progress_cb, activation)
+            content += renpy_fonts.replacement_script(renpy_dir, stats)
+            destination = os.path.join(tl_dir, init_filename)
+            with open(destination, "w", encoding="utf-8") as out:
+                out.write(content)
+            with open(destination, encoding="utf-8") as saved:
+                renpy_locales.validate(saved.read(), locale[1])
+            return stats
+        finally:
+            if os.path.isdir(extracted_rpa_dir):
+                import shutil
+                shutil.rmtree(extracted_rpa_dir, ignore_errors=True)
     for source_root in source_roots:
         for root, dirs, files in os.walk(source_root):
             dirs[:] = [
@@ -340,7 +379,16 @@ def process_renpy_game(renpy_dir, translator_fn, progress_cb=None):
                     all_strings.extend(_collect_strings_from_rpy(full_path, stats))
                 elif clean_name.endswith(".rpyc"):
                     stats["files_scanned"] += 1
-                    all_strings.extend(_extract_strings_from_rpyc(full_path, stats))
+                    if full_path in base:
+                        rows = base[full_path]
+                        stats["rpyc_text_candidates"] += len(rows)
+                        for row in rows:
+                            if row.strip():
+                                stats["rpyc_accepted"] += 1
+                                stats.setdefault("source_files", {}).setdefault(row, rel_path)
+                                all_strings.append(row)
+                    else:
+                        all_strings.extend(_extract_strings_from_rpyc(full_path, stats))
 
     if os.path.exists(extracted_rpa_dir):
         import shutil
@@ -355,13 +403,6 @@ def process_renpy_game(renpy_dir, translator_fn, progress_cb=None):
         except Exception:
             pass
 
-    if use_x_prefix:
-        tl_dir = os.path.join(renpy_dir, "x-tl", "x-turkish")
-        init_filename = "x-00_auto_turkish.rpy"
-    else:
-        tl_dir = os.path.join(renpy_dir, "tl", "turkish")
-        init_filename = "00_auto_turkish.rpy"
-    os.makedirs(tl_dir, exist_ok=True)
     translated = translator_fn(unique_strings) if unique_strings else []
     if not isinstance(translated, (list, tuple)) or len(translated) != len(unique_strings):
         raise ValueError("Ren'Py çeviri motoru metin sayısıyla eşleşmeyen sonuç döndürdü.")
@@ -381,12 +422,15 @@ def process_renpy_game(renpy_dir, translator_fn, progress_cb=None):
         )
         written = 0
         for original, translated_text in zip(unique_strings, translated):
-            if original and translated_text and original.strip() != translated_text.strip():
+            if original and translated_text and "".join(original.split()).casefold() != "".join(translated_text.split()).casefold():
                 f.write(
                     f'    old "{_escape_renpy_str(original)}"\n'
                     f'    new "{_escape_renpy_str(translated_text)}"\n\n'
                 )
                 written += 1
+    if written:
+        with open(init_file, "a", encoding="utf-8") as out:
+            out.write(renpy_fonts.replacement_script(renpy_dir, stats))
     stats["written_translations"] = written
     if written == 0:
         try:
@@ -398,3 +442,4 @@ def process_renpy_game(renpy_dir, translator_fn, progress_cb=None):
             "Kaynak metinler aynı kaldı; sahte başarı veya örnek Start çevirisi yazılmadı."
         )
     return stats
+

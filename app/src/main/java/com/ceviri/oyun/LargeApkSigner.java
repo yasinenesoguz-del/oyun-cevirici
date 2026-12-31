@@ -89,7 +89,7 @@ public final class LargeApkSigner {
             if (f.isDirectory()) {
                 collect(f, name + "/", storedNames, out);
             } else if (f.isFile()) {
-                boolean stored = storedNames.contains(name) || hasUncompressedExt(name);
+                boolean stored = storedNames == null ? hasUncompressedExt(name) : storedNames.contains(name);
                 out.add(new Src(name, stored, () -> new FileInputStream(f)));
             }
         }
@@ -133,6 +133,24 @@ public final class LargeApkSigner {
                 throw new IOException("APK biçimi apksig tarafından kabul edilmedi: " + e.getMessage(), e);
             }
 
+            try (ZipFile apk = new ZipFile(signed)) {
+                for (Src src : entries) {
+                    if (!src.name.endsWith(".so") && !src.name.endsWith("00_auto_turkish.rpy")) continue;
+                    ZipEntry entry = apk.getEntry(src.name);
+                    if (entry == null || entry.getSize() == 0 ||
+                            (src.name.endsWith(".so") && (entry.getMethod() == ZipEntry.STORED) != src.stored)) {
+                        throw new IOException("APK içerik veya sıkıştırma kontrolü başarısız: " + src.name);
+                    }
+                    if (src.name.endsWith("00_auto_turkish.rpy")) {
+                        try (InputStream expected = src.opener.open();
+                             InputStream actual = apk.getInputStream(entry)) {
+                            if (!Arrays.equals(digestStream(expected), digestStream(actual))) {
+                                throw new IOException("Ren'Py yaması paketleme sırasında değişti.");
+                            }
+                        }
+                    }
+                }
+            }
             if (!out.delete()) throw new IOException("İmzasız geçici APK silinemedi.");
             if (!signed.renameTo(out)) {
                 throw new IOException("İmzalanmış APK hedef konuma taşınamadı.");
@@ -144,6 +162,14 @@ public final class LargeApkSigner {
                 out.delete();
             }
         }
+    }
+
+    private static byte[] digestStream(InputStream stream) throws IOException, GeneralSecurityException {
+        MessageDigest digest = MessageDigest.getInstance("SHA-256");
+        byte[] buffer = new byte[16384];
+        int n;
+        while ((n = stream.read(buffer)) != -1) digest.update(buffer, 0, n);
+        return digest.digest();
     }
 
     private static boolean hasUncompressedExt(String name) {
@@ -344,3 +370,4 @@ public final class LargeApkSigner {
         return o.toByteArray();
     }
 }
+
