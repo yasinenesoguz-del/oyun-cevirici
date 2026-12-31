@@ -23,13 +23,10 @@ import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.FileProvider
-import com.android.apksig.ApkVerifier
-import com.chaquo.python.PyObject
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import java.io.File
 import java.io.FileOutputStream
-import java.security.KeyPairGenerator
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -141,6 +138,7 @@ class MainActivity : AppCompatActivity() {
     private val pickApkLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         if (uri == null) hideLoading()
         uri?.let {
+            TranslationService.dismiss()
             showLoading("APK hazırlanıyor...")
             selectedApkFile = null
             btnStart.visibility = View.GONE
@@ -308,7 +306,7 @@ class MainActivity : AppCompatActivity() {
 
         buildUI()
         loadPersistedLogs()
-        ensureBundledTozModel()
+        if (TranslationService.latest?.running != true) ensureBundledTozModel()
         applyTheme()
         switchTab(0)
         refreshInstalledModelsList()
@@ -574,7 +572,10 @@ class MainActivity : AppCompatActivity() {
         pageLibrary.visibility = if (index == 5) View.VISIBLE else View.GONE
         btnStart.visibility = if (index == 0 && selectedApkFile != null) View.VISIBLE else View.GONE
         pageScroll.scrollTo(0,0)
-        if (index == 4) diagnosticsLogScrollView.post { diagnosticsLogScrollView.fullScroll(View.FOCUS_DOWN) }
+        if (index == 4) {
+            loadPersistedLogs()
+            diagnosticsLogScrollView.post { diagnosticsLogScrollView.fullScroll(View.FOCUS_DOWN) }
+        }
 
         applyTheme()
     }
@@ -1672,6 +1673,7 @@ class MainActivity : AppCompatActivity() {
             "TRANSLATION_ERR" -> "Günlüğü aç"
             else -> "Çalışma alanını temizle ve dene"
         }
+        TranslationLog.saveError(this,title + "\n" + detail)
         if (::diagnosticsSummaryText.isInitialized) {
             diagnosticsSummaryText.text = "$title\n\n$detail"
         }
@@ -2146,7 +2148,8 @@ class MainActivity : AppCompatActivity() {
             layoutParams = LinearLayout.LayoutParams(0, 88, 1f).apply { setMargins(6, 0, 0, 0) }
             setOnClickListener {
                 diagnosticsLogView.text = "[SİSTEM] Günlük kullanıcı tarafından temizlendi.\n"
-                File(filesDir, "logs/red_game_translate.log").delete()
+                TranslationLog.clear(this@MainActivity)
+                diagnosticsSummaryText.text = "Günlük temizlendi."
                 appendLog("[SİSTEM] Yeni günlük oturumu başlatıldı.")
             }
         }
@@ -2708,21 +2711,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun appendLog(message: String) {
-        val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
-        val line = "[$time] $message\n"
-        synchronized(this) {
-            try {
-                val dir = File(filesDir, "logs")
-                if (!dir.exists()) dir.mkdirs()
-                val file = File(dir, "red_game_translate.log")
-                if (file.exists() && file.length() > 1024L * 1024L) {
-                    val previous = File(dir, "red_game_translate.log.1")
-                    if (previous.exists()) previous.delete()
-                    file.renameTo(previous)
-                }
-                file.appendText(line, Charsets.UTF_8)
-            } catch (_: Exception) { }
-        }
+        val line = TranslationLog.append(this,message)
         runOnUiThread {
             if (::diagnosticsLogView.isInitialized) {
                 diagnosticsLogView.append(line)
@@ -2733,10 +2722,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadPersistedLogs() {
         try {
-            val file = File(filesDir, "logs/red_game_translate.log")
-            if (!file.exists()) return
-            val content = file.readText(Charsets.UTF_8).takeLast(100_000)
-            diagnosticsLogView.text = content
+            diagnosticsLogView.text = TranslationLog.read(this)
+            TranslationLog.lastError(this)?.let { diagnosticsSummaryText.text = "Son hata\n" + it }
         } catch (e: Exception) {
             appendLog("[UYARI] Önceki günlük okunamadı: ${e.message}")
         }
@@ -2758,7 +2745,7 @@ class MainActivity : AppCompatActivity() {
                 lastProgressPercent = safePct
             }
             statusText.text = text
-            if (::diagnosticsSummaryText.isInitialized) {
+            if (::diagnosticsSummaryText.isInitialized && TranslationLog.lastError(this) == null) {
                 diagnosticsSummaryText.text = if (detail.isBlank()) text else "$text\n\n$detail"
             }
             if (detail.isNotBlank()) {
@@ -2767,7 +2754,55 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun startTranslationProcess() {
+    private val notificationPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (!allowed) Toast.makeText(this, "Bildirim izni kapalı. İlerlemeyi uygulamadan takip edebilirsin.", Toast.LENGTH_LONG).show()
+        startTranslationProcess(askPermission = false)
+    }
+
+    override fun onStart() {
+        super.onStart()
+        TranslationService.observer = ::displayTranslation
+        TranslationService.latest?.let { displayTranslation(it) }
+        loadPersistedLogs()
+    }
+
+    override fun onStop() {
+        TranslationService.observer = null
+        super.onStop()
+    }
+
+    private fun displayTranslation(state: TranslationState) {
+        if (selectedApkFile != state.input) {
+            selectedApkFile = state.input
+            btnSelectApk.text = "APK değiştir"
+            thread { updateGameInfoCard(state.input) }
+        }
+        isTranslating = state.running
+        btnStart.visibility = if (activeTabIndex == 0) View.VISIBLE else View.GONE
+        btnStart.isEnabled = !isTranslating
+        btnStart.text = if (isTranslating) "Çeviri sürüyor" else "Çeviriyi başlat"
+        updateProgress(state.percent,state.title,if (state.error == null) state.detail else "Ayrıntılar günlükte.")
+        if (!state.running) {
+            TranslationService.dismiss()
+            loadPersistedLogs()
+            if (state.error != null) {
+                showErrorSolver(state.error,state.title,state.detail)
+            } else {
+                lastBuiltApkFile = state.output
+                btnInstallApk.visibility = View.VISIBLE
+                refreshReadyApksList()
+                if (activeTabIndex == 0) pageScroll.smoothScrollTo(0,0)
+            }
+        }
+    }
+
+    private fun startTranslationProcess(askPermission: Boolean = true) {
+        if (isTranslating || TranslationService.latest?.running == true) return
+        if (askPermission && Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
         val inputApk = selectedApkFile
         if (inputApk == null || !inputApk.exists()) {
             appendLog("[UYARI] Önce 'APK seç' butonundan bir oyun seçin.")
@@ -2816,12 +2851,12 @@ class MainActivity : AppCompatActivity() {
             .ifBlank { "Oyun" }
         val finalSignedApk = File(getExternalFilesDir(null), "${safeGameName}_TR_${System.currentTimeMillis()}.apk")
         val workDir = File(workspaceRoot, "work_dir").absolutePath
-        val modelsDir = File(filesDir, "ai_models").absolutePath
+
 
         isTranslating = true
         lastProgressPercent = 0
         progressBar.isIndeterminate = false
-        rootContainer.keepScreenOn = true
+        rootContainer.keepScreenOn = false
         btnStart.isEnabled = false
         pageScroll.smoothScrollTo(0,0)
         errorSolverCard.visibility = View.GONE
@@ -2829,90 +2864,30 @@ class MainActivity : AppCompatActivity() {
         updateProgress(1, "Çeviri motoru hazırlanıyor...", "Ne Yapılıyor: $sourceCode → $targetCode çeviri hattı hazırlanıyor; ${mode.uppercase()} motoru ve çalışma alanı kontrol ediliyor.")
         appendLog("[İŞLEM] Çeviri başladı ($sourceCode → $targetCode, Mod: ${mode.uppercase()}, Motor: $providerName, APK: $apkMb MB)...")
 
-        thread {
-            try {
-                val py = Python.getInstance()
-                val bridge = py.getModule("engine_bridge")
-
-                val progressCallback = PyObject.fromJava(object : Any() {
-                    @Suppress("unused")
-                    fun onProgress(pct: Int, title: String, detail: String) {
-                        updateProgress(pct, title, detail)
-                        if (pct in listOf(5, 25, 31, 85)) {
-                            appendLog("[AŞAMA %$pct] $title — $detail")
-                        }
-                    }
-                })
-
-                val summary = bridge.callAttr(
-                    "start_apk_translation",
-                    inputApk.absolutePath,
-                    rawOutput.absolutePath,
-                    mode,
-                    workDir,
-                    modelsDir,
-                    progressCallback,
-                    modelNameForRun,
-                    sourceCode,
-                    targetCode,
-                    providerCode, activation
-                ).toString()
-
-                updateProgress(88, "APK dijital olarak imzalanıyor...", "Ne Yapılıyor: 64-bit güvenlik sertifikası APK paketine yazılıyor.")
-                appendLog("[İMZA] $summary — APK imzalanıyor...")
-
-                val storedMarker = File(rawOutput.absolutePath + ".stored.txt")
-                signWorkDir(File(workDir), storedMarker, finalSignedApk)
-                updateProgress(96, "APK doğrulanıyor...", "Ne Yapılıyor: Android paket yapısı ve V2/V3 dijital imzası kontrol ediliyor.")
-                verifyBuiltApk(finalSignedApk)
-                appendLog("[APK] Paket yapısı ve dijital imza doğrulandı.")
-                File(workDir).deleteRecursively()
-                storedMarker.delete()
-                lastBuiltApkFile = finalSignedApk
-
-                runOnUiThread {
-                    isTranslating = false
-                    rootContainer.keepScreenOn = false
-                    btnStart.isEnabled = true
-                    val skipped = summary.substringAfter("Sınır nedeniyle korunan: ", "0").takeWhile { it.isDigit() }.toIntOrNull() ?: 0
-                    updateProgress(100, if (skipped > 0) "Kısmi çeviri" else "APK hazır",
-                        if (skipped > 0) "Model sınırı nedeniyle orijinal dilde kalan satır sayısı: " + skipped else finalSignedApk.name)
-                    pageScroll.smoothScrollTo(0,0)
-                    btnInstallApk.visibility = View.VISIBLE
-                    refreshReadyApksList()
-                    appendLog("[BAŞARILI] Çevrilmiş APK oluşturuldu!\nKayıt Yolu: ${finalSignedApk.absolutePath}")
-                }
-            } catch (e: Exception) {
-                val rawErr = e.message ?: "Bilinmeyen hata oluştu."
-                val code = when {
-                    rawErr.contains("Gerçek çeviri çıktısı yok") || rawErr.contains("Gerçek Türkçe çeviri") -> "TRANSLATION_ERR"
-                    rawErr.contains("Model Seçilmedi") -> "NO_MODEL"
-                    rawErr.contains("Çevrimdışı Model") || rawErr.contains("ONNX") || rawErr.contains("tokenizer", true) -> "MODEL_ERR"
-                    rawErr.contains("Bozuk Arşiv") || rawErr.contains("BadZipFile") -> "ARCHIVE_ERR"
-                    rawErr.contains("Uyumsuz Oyun Motoru") || rawErr.contains("Desteklenmeyen APK yapısı") -> "ENGINE_ERR"
-                    rawErr.contains("RAM") || rawErr.contains("No space") || rawErr.contains("ENOSPC") -> "LOW_SPACE"
-                    rawErr.contains("Bağlantı") || rawErr.contains("Timeout") || rawErr.contains("Sunucusuna Erişilemiyor") -> "NET_ERR"
-                    rawErr.contains("İmzalama") -> "SIGN_ERR"
-                    else -> "GENERIC"
-                }
-                runOnUiThread {
-                    isTranslating = false
-                    rootContainer.keepScreenOn = false
-                    btnStart.isEnabled = true
-                    val progressTitle = if (code == "TRANSLATION_ERR") {
-                        "Çeviri doğrulanmadı — APK oluşturulmadı"
-                    } else {
-                        "İşlem durdu — hata ayrıntıları hazır"
-                    }
-                    updateProgress(0, "İşlem durdu", "Ayrıntılar için hata kartını aç.")
-                    showErrorSolver(code, "Çeviri İşlemi Durduruldu", rawErr)
-                    appendLog("[HATA] $rawErr")
-                }
-            }
+        val request = Intent(this, TranslationService::class.java).apply {
+            putExtra("input",inputApk.absolutePath)
+            putExtra("raw",rawOutput.absolutePath)
+            putExtra("output",finalSignedApk.absolutePath)
+            putExtra("work",workDir)
+            putExtra("mode",mode)
+            putExtra("model",modelNameForRun)
+            putExtra("from",sourceCode)
+            putExtra("to",targetCode)
+            putExtra("provider",providerCode)
+            putExtra("activation",activation)
+        }
+        try {
+            startForegroundService(request)
+        } catch (e: Exception) {
+            isTranslating = false
+            btnStart.isEnabled = true
+            val message = e.message ?: "Servis başlatılamadı."
+            showErrorSolver("SERVICE","Çeviri başlatılamadı",message)
+            appendLog("[HATA] $message")
         }
     }
 
-        private fun installSpecificApk(apk: File) {
+    private fun installSpecificApk(apk: File) {
         AlertDialog.Builder(this)
             .setTitle("APK Kurulum Seçenekleri")
             .setMessage("${apk.name} (${apk.length() / (1024 * 1024)} MB)\n\nEğer daha önce oluşturulmuş bir APK sertifika/ayrıştırma hatası verirse '4-Bayt Hizala & V2 İmzala' seçeneğiyle çeviriyi tekrarlamadan 15 saniyede onarabilirsiniz.")
@@ -3047,79 +3022,11 @@ class MainActivity : AppCompatActivity() {
     }
 
 
-    private fun signApkFile(inputApk: File, outputApk: File) {
-        try {
-            signWithAppKey(inputApk, outputApk) { pct, detail ->
-                updateProgress(pct, "APK imzalanıyor...", "Ne Yapılıyor: $detail")
-            }
-        } catch (e: Exception) {
-            throw RuntimeException("[HATA TÜRÜ: APK İmzalama Hatası]\n• SEBEP: ${e.message}", e)
-        }
-    }
+    private fun signApkFile(inputApk: File, outputApk: File) =
+        ApkWork(filesDir,::updateProgress).signApkFile(inputApk,outputApk)
 
-    private fun signWorkDir(workDir: File, storedMarker: File, outputApk: File) {
-        try {
-            signDirWithAppKey(workDir, storedMarker, outputApk) { pct, detail ->
-                updateProgress(pct, "APK imzalanıyor...", "Ne Yapılıyor: $detail")
-            }
-        } catch (e: Exception) {
-            throw RuntimeException("[HATA TÜRÜ: APK İmzalama Hatası]\n• SEBEP: ${e.message}", e)
-        }
-    }
-
-    private fun verifyBuiltApk(apk: File) {
-        if (!apk.isFile || apk.length() < 1024L) {
-            throw IllegalStateException("Derlenen APK eksik veya beklenenden küçük.")
-        }
-        if (apk.length() >= 0xFFFFFFFFL) {
-            throw IllegalStateException("APK ZIP32 boyut sınırını aşıyor; paket oluşturulamadı.")
-        }
-        java.util.zip.ZipFile(apk).use { zip ->
-            if (zip.getEntry("AndroidManifest.xml") == null) {
-                throw IllegalStateException("Derlenen APK içinde AndroidManifest.xml bulunamadı.")
-            }
-        }
-        val verification = ApkVerifier.Builder(apk).build().verify()
-        if (!verification.isVerified) {
-            val reasons = verification.errors.joinToString(" | ") { it.toString() }
-            throw IllegalStateException("APK imza doğrulaması başarısız: $reasons")
-        }
-    }
-
-    // Anahtar bir kez üretilip saklanır; böylece yeni çeviri eskisinin üzerine güncelleme olarak kurulabilir.
-    @Synchronized
-    private fun loadSigningKey(): Pair<java.security.PrivateKey, java.security.cert.X509Certificate> {
-        val storeFile = File(filesDir, "signing.p12")
-        val password = "ceviri".toCharArray()
-        val store = java.security.KeyStore.getInstance("PKCS12")
-        if (storeFile.exists()) {
-            storeFile.inputStream().use { store.load(it, password) }
-        } else {
-            store.load(null, null)
-            val pair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
-            val cert = SelfSignedCertGenerator.generate(pair.private, pair.public)
-            store.setKeyEntry("ceviri", pair.private, password, arrayOf(cert))
-            storeFile.outputStream().use { store.store(it, password) }
-        }
-        return Pair(
-            store.getKey("ceviri", password) as java.security.PrivateKey,
-            store.getCertificate("ceviri") as java.security.cert.X509Certificate
-        )
-    }
-
-    // Hazır bir APK dosyasını (onarım akışı) hizalayıp imzalar.
-    private fun signWithAppKey(inputApk: File, outputApk: File, onProgress: (Int, String) -> Unit) {
-        val (key, cert) = loadSigningKey()
-        LargeApkSigner.sign(inputApk, outputApk, key, cert) { pct, msg -> onProgress(pct, msg) }
-    }
-
-    // Açılmış çalışma klasöründen doğrudan hizalı ZIP32 + V2/V3 imzalı APK yazar.
-    private fun signDirWithAppKey(workDir: File, storedMarker: File, outputApk: File, onProgress: (Int, String) -> Unit) {
-        val stored: Set<String> = if (storedMarker.exists())
-            storedMarker.readLines().filter { it.isNotEmpty() }.toHashSet() else HashSet()
-        val (key, cert) = loadSigningKey()
-        LargeApkSigner.signDir(workDir, stored, outputApk, key, cert) { pct, msg -> onProgress(pct, msg) }
-    }
+    private fun signWorkDir(workDir: File, storedMarker: File, outputApk: File) =
+        ApkWork(filesDir,::updateProgress).signWorkDir(workDir,storedMarker,outputApk)
 
     private fun updateStorageStatusUI() {
         val granted = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
