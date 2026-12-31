@@ -4,20 +4,29 @@ plugins {
     id("com.chaquo.python")
 }
 
+val ciRevision = providers.gradleProperty("ciRevision").orNull?.toInt()
+val preview = providers.gradleProperty("installPreview").isPresent
+val universal = providers.gradleProperty("universalApk").isPresent
+val emulator = providers.gradleProperty("emulatorTest").isPresent
+
 android {
     namespace = "com.ceviri.oyun"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.ceviri.oyun"
+        applicationId = if (preview) "com.ceviri.oyun.preview" else "com.ceviri.oyun"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = ciRevision ?: 1
+        versionName = if (ciRevision != null) "1.1.$ciRevision" else "1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         ndk {
-            abiFilters += if (providers.gradleProperty("emulatorTest").isPresent) "x86_64" else "arm64-v8a"
+            abiFilters += when {
+                universal -> listOf("arm64-v8a", "x86_64")
+                emulator -> listOf("x86_64")
+                else -> listOf("arm64-v8a")
+            }
         }
     }
 
