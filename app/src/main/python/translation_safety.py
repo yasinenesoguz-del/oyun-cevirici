@@ -85,6 +85,6 @@ def restore_protected_tokens(translated, original, tokens):
         return original
     restored = translated
     for index, token in enumerate(tokens):
-        restored = re.sub(r"\s*__XTAG" + str(index) + r"__\s*",
+        restored = re.sub(r"__XTAG" + str(index) + r"__",
                           lambda _match: token, restored)
     return restored.strip()
