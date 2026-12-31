@@ -528,7 +528,11 @@ class MainActivity : AppCompatActivity() {
         val addTermButton = Button(this).apply {
             text = "+ Terim"
             isAllCaps = false
-            setOnClickListener { showGlossaryEditDialog(null) }
+            setOnClickListener {
+                showGlossaryView = true
+                showTechnicalView = false
+                showGlossaryEditDialog(null)
+            }
         }
         val technicalButton = Button(this).apply {
             text = "Teknik Kaynaklar"
