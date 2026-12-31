@@ -16,6 +16,7 @@ from renpy_handler import process_renpy_game
 from html_handler import process_html_game
 from classic_engines_handler import detect_and_process_classic_engines
 from apk_signer import repack_and_sign_apk
+from translation_safety import snapshot_tree, audit_tree_changes, restore_protected_tokens
 
 COMMON_GAME_TERMS = {
     "continue": "Devam Et",
@@ -224,7 +225,7 @@ def diagnose_exception(exc):
 
 class TagAndNameProtector:
     def __init__(self, extra_names=None):
-        self.tag_pattern = re.compile(r'(\[[^\[\]]+\]|\{[^{}]+\}|<[^>]+>|\\n|\\r|\\t|%[sdif])')
+        self.tag_pattern = re.compile(r'(\[[^\[\]]+\]|\{[^{}]+\}|<[^>]+>|\\n|\\r|\\t|%%|%\\d+\\$[sdif]|%[sdif])')
         self.extra_names = set(extra_names or [])
 
     def _mask_proper_nouns(self, text, tokens):
@@ -257,10 +258,12 @@ class TagAndNameProtector:
         masked = self._mask_proper_nouns(masked, tokens)
         return masked, tokens
 
-    def unmask(self, text, tokens):
-        for i, tok in enumerate(tokens):
-            text = re.sub(rf'\s*__XTAG{i}__\s*', tok, text)
-        return text.strip()
+    def unmask(self, text, tokens, original=None):
+        # A model/provider may drop or duplicate placeholders. Never write a
+        # structurally damaged sentence back into a game script.
+        fallback = original if original is not None else text
+        return restore_protected_tokens(text, fallback, tokens)
+
 class OfflineModelManager:
     def __init__(self, models_dir):
         self.models_dir = models_dir
@@ -738,7 +741,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                     )
 
                 for (orig, _), raw_tr in zip(chunk, raw_list):
-                    final_tr = protector.unmask(raw_tr, tokens_map[orig])
+                    final_tr = protector.unmask(raw_tr, tokens_map[orig], original=orig)
                     cached_map[orig] = final_tr
                     new_pairs[orig] = final_tr
 
@@ -912,6 +915,8 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             f"Ne Yapılıyor: {os.path.basename(apk_path)} arşivinin içindekiler listesi okunuyor."
         )
         extracted_count, extracted_bytes = _safe_extract_apk(apk_path, work_dir, log_cb)
+        # Immutable baseline: only approved player-facing translation outputs may differ.
+        original_manifest = snapshot_tree(work_dir)
         _emit_progress(
             log_cb,
             25,
@@ -1002,6 +1007,25 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
                 engine = classic_engine
             else:
                 raise ValueError("Desteklenmeyen APK yapısı! Desteklenenler: Ren'Py, HTML/RPG Maker MV-MZ, TyranoScript, Kirikiri (.xp3), RPG Maker XP/VX/Ace.")
+
+        engine_root = renpy_dir or www_dir or ""
+        relative_engine_root = (
+            os.path.relpath(engine_root, work_dir).replace(os.sep, "/")
+            if engine_root else ""
+        )
+        integrity = audit_tree_changes(
+            work_dir, original_manifest, engine, relative_engine_root
+        )
+        _emit_progress(
+            log_cb,
+            82,
+            "Dosya bütünlüğü doğrulandı",
+            (
+                f"Ne Yapılıyor: {integrity['unchanged']} orijinal dosya değişmeden kaldı; "
+                f"{len(integrity['changed'])} mevcut dosya ve {len(integrity['added'])} yeni çeviri dosyası "
+                "izin verilen kapsamda doğrulandı."
+            )
+        )
 
         _emit_progress(
             log_cb,
