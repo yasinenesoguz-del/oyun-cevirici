@@ -126,23 +126,24 @@ class TranslationMemoryDB:
         )
         self.conn.commit()
 
-    def _hash(self, text):
-        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+    def _hash(self, text, scope=""):
+        payload = f"{scope}\\0{text}"
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
-    def get_many(self, texts):
+    def get_many(self, texts, scope=""):
         found = {}
         for t in texts:
-            h = self._hash(t)
+            h = self._hash(t, scope)
             cur = self.conn.execute("SELECT dst FROM translations WHERE src_hash = ?", (h,))
             row = cur.fetchone()
             if row:
                 found[t] = row[0]
         return found
 
-    def save_many(self, pairs):
+    def save_many(self, pairs, scope=""):
         if not pairs:
             return
-        rows = [(self._hash(s), s, d) for s, d in pairs.items() if s and d]
+        rows = [(self._hash(s, scope), s, d) for s, d in pairs.items() if s and d]
         self.conn.executemany(
             "INSERT OR REPLACE INTO translations (src_hash, src, dst) VALUES (?, ?, ?)",
             rows
@@ -617,7 +618,8 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
 
     protector = TagAndNameProtector(extra_names=detected_names)
     unique_lines = list(dict.fromkeys(lines))
-    cached_map = tm_db.get_many(unique_lines)
+    cache_scope = f"{mode}:{model_name or 'auto'}:target=tr"
+    cached_map = tm_db.get_many(unique_lines, scope=cache_scope)
 
     to_translate = []
     new_pairs = {}
@@ -678,7 +680,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                     new_pairs[orig] = final_tr
 
                 completed += len(chunk)
-                tm_db.save_many(new_pairs)
+                tm_db.save_many(new_pairs, scope=cache_scope)
                 new_pairs.clear()
                 pct = 32 + int((completed / max(1, total_new)) * 50)
                 sample_tr = cached_map[chunk[-1][0]][:55]
