@@ -649,6 +649,13 @@ class MainActivity : AppCompatActivity() {
         modeCard.addView(onlineProviderSpinner)
         modeCard.addView(homeModelLabel)
         modeCard.addView(homeModelSpinner)
+        val translationNote = TextView(this).apply {
+            text = "Argo ve küfür için uygulama tarafında sansür filtresi uygulanmaz. Özel isimler ve oyun değişkenleri korunur; tekrar eden cümleler çeviri hafızasından kullanılır. Sonuç seçilen çeviri servisinin/modelin kalitesine bağlıdır."
+            textSize = 11f
+            setPadding(0, 12, 0, 0)
+            setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
+        }
+        modeCard.addView(translationNote)
         pageTranslate.addView(modeCard)
 
         btnStart = Button(this).apply {
