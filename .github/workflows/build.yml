@@ -2,7 +2,7 @@ name: Android APK Derleyici
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "feat/translation-library-tab" ]
   pull_request:
     branches: [ "main", "perf/offline-translation-throughput" ]
   workflow_dispatch:
