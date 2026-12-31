@@ -208,7 +208,8 @@ class MainActivity : AppCompatActivity() {
                 } catch (e: Exception) {
                     runOnUiThread {
                         updateProgress(0, "Model Yükleme Başarısız!", e.message ?: "Bilinmeyen hata")
-                        showErrorSolver("MODEL_IMPORT", "Model Paketi Hatası", e.message ?: "ZIP içinde encoder_model.onnx, decoder_model.onnx, vocab.json ve config.json bulunamadı.")
+                        switchTab(0)
+                        showErrorSolver("MODEL_IMPORT", "Model Paketi Hatası", e.message ?: "ZIP içinde desteklenen encoder/decoder ve tokenizer dosyaları bulunamadı.")
                         appendLog("[HATA] ${e.message ?: "Bilinmeyen model hatası."}")
                     }
                 }
