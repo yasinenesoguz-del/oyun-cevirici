@@ -650,10 +650,14 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { showLibraryEditDialog(hash, translation) }
         }
         val approve = Button(this).apply {
-            text = if (status == "approved") "Onaylandı" else "Onayla"
+            text = when (status) {
+                "approved" -> "Onaylandı"
+                "legacy" -> "Kapsam yok"
+                else -> "Onayla"
+            }
             textSize = 10f
             isAllCaps = false
-            isEnabled = status != "approved"
+            isEnabled = status == "machine"
             layoutParams = LinearLayout.LayoutParams(0, 84, 1f).apply { setMargins(5, 0, 5, 0) }
             setOnClickListener { updateLibraryEntry(hash, translation, true) }
         }
