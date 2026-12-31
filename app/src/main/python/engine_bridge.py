@@ -157,7 +157,10 @@ def is_library_player_text(value, allow_single_word=False):
         return False
     if re.fullmatch(r"[\d\s\W_]+", text):
         return False
-    words = re.findall(r"[A-Za-z_][A-Za-z0-9_']*", text)
+    # Dynamic Ren'Py/HTML placeholders are protected separately; do not let them
+    # make otherwise natural player dialogue look like source code.
+    visible = re.sub(r"\{[^{}]*\}|\[[^\[\]]*\]|%\([^)]+\)[a-zA-Z]", " ", text).strip()
+    words = re.findall(r"[A-Za-z_][A-Za-z0-9_']*", visible)
     if len(words) == 1:
         return bool(allow_single_word)
     identifiers = [w for w in words if "_" in w or re.search(r"[a-z][A-Z]", w)]
