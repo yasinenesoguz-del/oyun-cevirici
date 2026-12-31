@@ -12,6 +12,15 @@ import java.io.File
 import java.util.zip.*
 
 class TranslationServiceTest {
+    @Test fun runawayNeedsSustainedRepetition() {
+        val repeated = LongArray(65) { (it % 4).toLong() }
+        assertTrue(OnnxGreedy.runaway(repeated,64,10))
+        assertFalse(OnnxGreedy.runaway(repeated,64,40))
+        assertFalse(OnnxGreedy.runaway(repeated,20,3))
+        repeated[61] = 123
+        assertFalse(OnnxGreedy.runaway(repeated,64,10))
+    }
+
     @Test fun backgroundTranslationAndHistory() {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext
         val dir = File(ctx.cacheDir,"translation-test").apply { mkdirs() }

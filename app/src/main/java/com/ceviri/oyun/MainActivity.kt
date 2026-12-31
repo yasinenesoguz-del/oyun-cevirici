@@ -2909,7 +2909,7 @@ class MainActivity : AppCompatActivity() {
         thread {
             try {
                 val fixedFile = File(oldApk.parentFile, oldApk.nameWithoutExtension + "_V2.apk")
-                signWithAppKey(oldApk, fixedFile) { pct, msg ->
+                ApkWork(filesDir,::updateProgress).signWithAppKey(oldApk, fixedFile) { pct, msg ->
                     updateProgress(pct, "APK Onarılıyor...", "Ne Yapılıyor: $msg")
                 }
                 lastBuiltApkFile = fixedFile
@@ -3021,9 +3021,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-
-    private fun signApkFile(inputApk: File, outputApk: File) =
-        ApkWork(filesDir,::updateProgress).signApkFile(inputApk,outputApk)
 
     private fun signWorkDir(workDir: File, storedMarker: File, outputApk: File) =
         ApkWork(filesDir,::updateProgress).signWorkDir(workDir,storedMarker,outputApk)

@@ -34,6 +34,20 @@ public final class OnnxGreedy {
         return OnnxTensor.createTensor(env, LongBuffer.wrap(data, 0, length), new long[]{1, length});
     }
 
+    // Require a long periodic suffix AND a disproportionate expansion. Retry
+    // through the existing split path instead of accepting a runaway prefix.
+    static boolean runaway(long[] tokens, int n, int sourceLength) {
+        if (n < 32 || n < 3 * sourceLength) return false;
+        for (int period = 1; period <= 6; period++) {
+            int span = Math.max(32, period * 8);
+            if (n < span) continue;
+            int i = n;
+            while (i > n - span + period && tokens[i] == tokens[i-period]) i--;
+            if (i == n - span + period) return true;
+        }
+        return false;
+    }
+
     // Only token ids cross the Java/Python boundary. No boxed vocabulary per step.
     public static long[] run(OrtEnvironment env, OrtSession encoder, OrtSession decoder,
                              long[] ids, long start, long end, int limit) throws OrtException {
@@ -64,6 +78,7 @@ public final class OnnxGreedy {
                                 long id = logits.getLongBuffer().get(0);
                                 if (id == end) return Arrays.copyOf(output, n);
                                 output[n] = id;
+                                if (runaway(output, n, ids.length)) return new long[0];
                                 continue;
                             }
                             long[] shape = logits.getInfo().getShape();

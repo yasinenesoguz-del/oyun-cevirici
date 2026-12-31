@@ -56,16 +56,6 @@ internal object TranslationLog {
 }
 
 internal class ApkWork(private val filesDir: File, private val updateProgress: (Int,String,String) -> Unit) {
-    fun signApkFile(inputApk: File, outputApk: File) {
-        try {
-            signWithAppKey(inputApk, outputApk) { pct, detail ->
-                updateProgress(pct, "APK imzalanıyor...", "Ne Yapılıyor: $detail")
-            }
-        } catch (e: Exception) {
-            throw RuntimeException("[HATA TÜRÜ: APK İmzalama Hatası]\n• SEBEP: ${e.message}", e)
-        }
-    }
-
     fun signWorkDir(workDir: File, storedMarker: File, outputApk: File) {
         try {
             signDirWithAppKey(workDir, storedMarker, outputApk) { pct, detail ->
@@ -116,7 +106,7 @@ internal class ApkWork(private val filesDir: File, private val updateProgress: (
     }
 
     // Hazır bir APK dosyasını (onarım akışı) hizalayıp imzalar.
-    private fun signWithAppKey(inputApk: File, outputApk: File, onProgress: (Int, String) -> Unit) {
+    fun signWithAppKey(inputApk: File, outputApk: File, onProgress: (Int, String) -> Unit) {
         val (key, cert) = loadSigningKey()
         LargeApkSigner.sign(inputApk, outputApk, key, cert) { pct, msg -> onProgress(pct, msg) }
     }
