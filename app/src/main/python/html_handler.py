@@ -11,6 +11,12 @@ NON_TEXT_FILE_NAMES = {
     "package.json", "manifest.json", "tsconfig.json", "project.json",
     "animations.json", "tilesets.json", "weapons.json", "armors.json"
 }
+SKIP_SCAN_DIRS = {
+    ".git", "node_modules", "cache", "caches", "save", "saves",
+    "audio", "bgm", "se", "voice", "voices", "movie", "movies",
+    "video", "videos", "fonts", "screenshots", "thumbnails",
+}
+
 OTHER_LANG_CODES = {
     "ru", "es", "fr", "de", "it", "pt", "ja", "ko", "zh", "zh-cn", "zh-tw",
     "pl", "ar", "id", "vi", "russian", "spanish", "french", "german", "japanese"
@@ -30,9 +36,26 @@ def _is_ignored_locale_file(rel_path):
     return False
 
 
-def process_html_game(www_dir, translator_fn):
+def process_html_game(www_dir, translator_fn, progress_cb=None):
+    """Translate player-facing HTML/JSON/Tyrano content and report real scan counters."""
     has_tyrano = False
-    for root, _, files in os.walk(www_dir):
+    stats = {
+        "files_scanned": 0,
+        "text_candidates": 0,
+        "html_files": 0,
+        "json_files": 0,
+        "ks_files": 0,
+    }
+
+    def tracked_translator(lines):
+        stats["text_candidates"] += len(lines)
+        return translator_fn(lines)
+
+    for root, dirs, files in os.walk(www_dir):
+        dirs[:] = [
+            d for d in dirs
+            if d.lower() not in SKIP_SCAN_DIRS and not d.startswith(".")
+        ]
         for file in files:
             full_path = os.path.join(root, file)
             rel_path = os.path.relpath(full_path, www_dir)
@@ -42,12 +65,27 @@ def process_html_game(www_dir, translator_fn):
                 continue
 
             if low_name.endswith((".html", ".htm")):
-                _translate_html_file(full_path, translator_fn)
+                stats["files_scanned"] += 1
+                stats["html_files"] += 1
+                _translate_html_file(full_path, tracked_translator)
             elif low_name.endswith(".json"):
-                _translate_rpgmaker_json(full_path, translator_fn)
+                stats["files_scanned"] += 1
+                stats["json_files"] += 1
+                _translate_rpgmaker_json(full_path, tracked_translator)
             elif low_name.endswith(".ks"):
                 has_tyrano = True
-                _translate_tyrano_ks_file(full_path, translator_fn)
+                stats["files_scanned"] += 1
+                stats["ks_files"] += 1
+                _translate_tyrano_ks_file(full_path, tracked_translator)
+
+    stats["unique_file_types"] = sum(
+        1 for count in (stats["html_files"], stats["json_files"], stats["ks_files"]) if count
+    )
+    if progress_cb is not None:
+        try:
+            progress_cb(stats)
+        except Exception:
+            pass
     return "TyranoScript / HTML" if has_tyrano else "HTML / RPG Maker MV-MZ"
 
 
