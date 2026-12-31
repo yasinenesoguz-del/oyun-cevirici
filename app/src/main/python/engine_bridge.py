@@ -1304,13 +1304,26 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                 elif re.search(r"(?i)^\\s*(?:def|class|function|import|from|return|init|label|screen|transform|translate|python)\\b", stripped):
                     reason = "code_statement"
                 else:
-                    reason = "filtered_non_player_text"
-                records.append({
-                    "snippet": stripped,
-                    "context": stripped,
-                    "source_file": "",
-                    "reason": reason
-                })
+                    reason = None
+                # Do not turn ambiguous ordinary words (for example "color") into
+                # technical records. Archive only identifiable code/resource patterns.
+                if reason:
+                    records.append({
+                        "snippet": stripped,
+                        "context": stripped,
+                        "source_file": "",
+                        "reason": reason
+                    })
+            # Preserve dynamic placeholders separately while keeping their full
+            # dialogue line as context for later matching.
+            for dialogue in input_lines:
+                for token in re.findall(r"\\[[^\\[\\]]+\\]|\\{[^{}]+\\}|%\\([^)]+\\)[a-zA-Z]", str(dialogue)):
+                    records.append({
+                        "snippet": token,
+                        "context": str(dialogue).strip(),
+                        "source_file": "",
+                        "reason": "dynamic_placeholder"
+                    })
             archive_db.save_technical_sources(records)
         finally:
             archive_db.close()
