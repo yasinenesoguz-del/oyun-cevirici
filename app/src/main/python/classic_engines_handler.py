@@ -36,6 +36,10 @@ def _is_ruby_player_text(value):
 # 1. KIRIKIRI / KIRIKIRI2 (.xp3 & .ks senaryo dosyaları)
 # ==========================================================
 
+def _is_ruby_data_path(path):
+    return isinstance(path, str) and path.lower().endswith((".rvdata2", ".rvdata", ".rxdata"))
+
+
 def _safe_output_path(out_root, member_name):
     """Reject archive paths that escape the extraction root."""
     if isinstance(member_name, bytes):
@@ -218,6 +222,11 @@ def _extract_rgss_archive(arc_path):
                     key = (key * 7 + 3) & 0xFFFFFFFF
                     if data_size < 0 or data_size > 512 * 1024 * 1024 or f.tell() + data_size > archive_size:
                         break
+                    # Only extract RPG Maker database/script data needed for translation.
+                    # Graphics, audio, executables and unrelated assets stay inside the original archive.
+                    if not _is_ruby_data_path(rel_name):
+                        f.seek(data_size, os.SEEK_CUR)
+                        continue
                     enc_data = bytearray(f.read(data_size))
                     if len(enc_data) != data_size:
                         break
@@ -266,6 +275,8 @@ def _extract_rgss_archive(arc_path):
                     if target_p is None:
                         continue
                     if offset < 0 or size < 0 or size > 512 * 1024 * 1024 or offset + size > archive_size:
+                        continue
+                    if not _is_ruby_data_path(target_p):
                         continue
                     entries.append((target_p, offset, size, start_key))
 
