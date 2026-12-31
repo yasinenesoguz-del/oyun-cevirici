@@ -70,7 +70,7 @@ class XP3ArchiveTests(unittest.TestCase):
 
     def test_raw_index_archive_is_supported(self):
         original = _build_xp3(
-            {"scenario/start.ks": b"Raw index dialogue."},
+            {"scenario/start.ks": b"*start\\nRaw index dialogue.\\n"},
             compress_index=False,
         )
         with tempfile.TemporaryDirectory() as root:
@@ -83,13 +83,13 @@ class XP3ArchiveTests(unittest.TestCase):
             patched = read_xp3_member(
                 os.path.join(root, "patch.xp3"), "scenario/start.ks"
             ).decode("utf-8")
-            self.assertEqual(patched, "TR:Raw index dialogue.")
+            self.assertEqual(patched, "*start\\nTR:Raw index dialogue.\\n")
 
     def test_continued_index_chain_reads_all_script_entries(self):
         original = _build_xp3(
             {
-                "scenario/one.ks": b"First scene.",
-                "scenario/two.ks": b"Second scene.",
+                "scenario/one.ks": b"*one\\nFirst scene.\\n",
+                "scenario/two.ks": b"*two\\nSecond scene.\\n",
             },
             split_index=True,
         )
@@ -103,11 +103,11 @@ class XP3ArchiveTests(unittest.TestCase):
             patch_path = os.path.join(root, "patch.xp3")
             self.assertEqual(
                 read_xp3_member(patch_path, "scenario/one.ks").decode("utf-8"),
-                "TR:First scene.",
+                "*one\\nTR:First scene.\\n",
             )
             self.assertEqual(
                 read_xp3_member(patch_path, "scenario/two.ks").decode("utf-8"),
-                "TR:Second scene.",
+                "*two\\nTR:Second scene.\\n",
             )
 
     def test_existing_patch_is_never_overwritten(self):
@@ -127,6 +127,17 @@ class XP3ArchiveTests(unittest.TestCase):
                 self.assertEqual(stream.read(), sentinel)
             with open(source_path, "rb") as stream:
                 self.assertEqual(stream.read(), original)
+
+    def test_non_kag_text_blob_is_not_translated(self):
+        original = _build_xp3({"scenario/start.ks": b"random encrypted-looking bytes"})
+        with tempfile.TemporaryDirectory() as root:
+            source_path = os.path.join(root, "data.xp3")
+            with open(source_path, "wb") as stream:
+                stream.write(original)
+            with self.assertRaisesRegex(XP3FormatError, "çevrilebilir"):
+                process_kirikiri_archives(
+                    [source_path], lambda values: ["SHOULD NOT RUN" for _ in values]
+                )
 
     def test_archive_without_translatable_ks_fails_clearly(self):
         original = _build_xp3({"scenario/start.ks": b"*start\n@wait time=1\n"})
