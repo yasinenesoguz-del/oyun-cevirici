@@ -279,9 +279,22 @@ def translation_library_update(db_path, src_hash, translated, approved=True):
 def translation_library_delete(db_path, src_hash):
     db = TranslationMemoryDB(db_path)
     try:
-        cur = db.conn.execute("DELETE FROM translations WHERE src_hash=?", (str(src_hash),))
+        row = db.conn.execute(
+            "SELECT src, scope, status FROM translations WHERE src_hash=?", (str(src_hash),)
+        ).fetchone()
+        if row is None:
+            return False
+        source, scope, status = row
+        db.conn.execute("DELETE FROM translations WHERE src_hash=?", (str(src_hash),))
+        pair_match = re.search(r":source=([^:]+):target=([^:]+)", scope or "")
+        if pair_match and (status == "approved" or (scope or "").startswith("library:global:")):
+            global_scope = f"library:global:source={pair_match.group(1)}:target={pair_match.group(2)}"
+            db.conn.execute(
+                "DELETE FROM translations WHERE src_hash=?",
+                (db._hash(source, global_scope),)
+            )
         db.conn.commit()
-        return cur.rowcount > 0
+        return True
     finally:
         db.close()
 
