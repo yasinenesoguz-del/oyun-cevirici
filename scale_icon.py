@@ -1,9 +1,9 @@
 import os
 from PIL import Image, ImageDraw
 
-SOURCE = "raw_icon.jpg"
+SOURCE = "panda.png"
 BASE_RES = "app/src/main/res"
-BACKGROUND = (38, 112, 218, 255)  # Blue brand field; avoids a black tile around the artwork.
+BACKGROUND = (251, 69, 46, 255)
 
 
 def remove_edge_background(image):
@@ -63,7 +63,7 @@ sizes = {
 for folder, px in sizes.items():
     out_dir = os.path.join(BASE_RES, folder)
     os.makedirs(out_dir, exist_ok=True)
-    icon = fit_center(image, px, 0.94, BACKGROUND)
+    icon = fit_center(image, px, 0.81, BACKGROUND)
     icon.convert("RGB").save(os.path.join(out_dir, "ic_launcher.png"), "PNG")
     icon.convert("RGB").save(os.path.join(out_dir, "ic_launcher_round.png"), "PNG")
 
@@ -74,7 +74,7 @@ fit_center(image, 512, 0.94, BACKGROUND).convert("RGB").save(
 )
 
 # Adaptive icon foreground stays inside Android's 66% safe area.
-fit_center(image, 432, 0.66).save(
+fit_center(image, 432, 0.56).save(
     os.path.join(drawable_dir, "ic_launcher_foreground.png"), "PNG"
 )
 
@@ -94,7 +94,7 @@ values_dir = os.path.join(BASE_RES, "values")
 os.makedirs(values_dir, exist_ok=True)
 colors = '''<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="ic_launcher_background">#2670DA</color>
+    <color name="ic_launcher_background">#FB452E</color>
 </resources>
 '''
 with open(os.path.join(values_dir, "ic_launcher_colors.xml"), "w", encoding="utf-8") as f:

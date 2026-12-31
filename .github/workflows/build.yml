@@ -118,7 +118,16 @@ jobs:
           api-level: 31
           arch: x86_64
           disable-animations: true
-          script: bash scripts/test-install.sh
+          script: |
+            bash scripts/test-install.sh
+            adb exec-out screencap -p > studio.png
+
+      - name: Emülatör ana ekranı
+        if: github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7
+        with:
+          path: studio.png
+          archive: false
 
       - name: ZIP olmadan APK yükle
         uses: actions/upload-artifact@v7

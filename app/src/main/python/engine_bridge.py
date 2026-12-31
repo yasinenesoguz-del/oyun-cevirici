@@ -1,4 +1,5 @@
 import os
+from inference_limits import recover_line
 import re
 import glob
 import json
@@ -1031,6 +1032,8 @@ class TagAndNameProtector:
 
 class OfflineModelManager:
     def __init__(self, models_dir):
+        self.limit_splits = 0
+        self.limit_skipped = 0
         self.models_dir = models_dir
         os.makedirs(self.models_dir, exist_ok=True)
         self.vocab = {}
@@ -1397,16 +1400,26 @@ class OfflineModelManager:
         dec_session = self._decoder_session
 
         greedy = jclass("com.ceviri.oyun.OnnxGreedy")
+        def infer(text):
+            ids = self._encode_text(text)
+            max_input = int((self._toz_config or {}).get("max_source_tokens", 254))
+            if len(ids) > max_input:
+                return None
+            generated = greedy.run(env, enc_session, dec_session, ids,
+                                   self.decoder_start_id, self.eos_id, 256)
+            if not len(generated):
+                return None
+            return self._decode_ids(generated) or None
+
         results = []
         for line in lines:
             if not line.strip():
                 results.append(line)
                 continue
-            ids = self._encode_text(line)
-            generated = greedy.run(env, enc_session, dec_session, ids,
-                                   self.decoder_start_id, self.eos_id, 256)
-            decoded = self._decode_ids(generated)
-            results.append(decoded if decoded else line)
+            result, splits, skipped = recover_line(line, infer)
+            self.limit_splits += int(bool(splits))
+            self.limit_skipped += int(skipped)
+            results.append(result)
         return results
 
     def close(self):
@@ -1672,8 +1685,9 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                             f"Çevrimdışı model {len(chunk)} girdi için {len(raw_list)} çıktı üretti."
                         )
 
-                    for (orig, _), raw_tr in zip(chunk, raw_list):
-                        final_tr = protector.unmask(raw_tr, tokens_map[orig], original=orig)
+                    for (orig, masked), raw_tr in zip(chunk, raw_list):
+                        final_tr = (orig if raw_tr == masked else
+                                    protector.unmask(raw_tr, tokens_map[orig], original=orig))
                         cached_map[orig] = final_tr if meaningful_change(orig, final_tr) else orig
                         new_pairs[orig] = final_tr
 
@@ -2046,6 +2060,8 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
                 "Çeviri motoru hiçbir metni kaynak metinden farklı çevirmedi; imzasız veya değişmemiş APK başarı olarak sunulmayacak."
             )
 
+        if model_manager is not None and (model_manager.limit_splits or model_manager.limit_skipped):
+            summary_details.append(f"Parçalara ayrılan: {model_manager.limit_splits} • Sınır nedeniyle korunan: {model_manager.limit_skipped}")
         if metrics:
             summary_details.append(
                 f"Hafıza: {metrics['hits']} • Hazır: {metrics['fixed']} • "
