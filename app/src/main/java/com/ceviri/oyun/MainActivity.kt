@@ -689,7 +689,7 @@ class MainActivity : AppCompatActivity() {
             else -> "🔧 TEMİZ ÇALIŞMA ALANIYLA TEKRAR DENE"
         }
         if (::diagnosticsSummaryText.isInitialized) {
-            diagnosticsSummaryText.text = "$title\\n\\n$detail"
+            diagnosticsSummaryText.text = "$title\n\n$detail"
         }
         errorSolverCard.visibility = View.VISIBLE
     }
