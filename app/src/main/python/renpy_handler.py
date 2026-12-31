@@ -363,6 +363,8 @@ def process_renpy_game(renpy_dir, translator_fn, progress_cb=None):
         init_filename = "00_auto_turkish.rpy"
     os.makedirs(tl_dir, exist_ok=True)
     translated = translator_fn(unique_strings) if unique_strings else []
+    if not isinstance(translated, (list, tuple)) or len(translated) != len(unique_strings):
+        raise ValueError("Ren'Py çeviri motoru metin sayısıyla eşleşmeyen sonuç döndürdü.")
 
     init_file = os.path.join(tl_dir, init_filename)
     with open(init_file, "w", encoding="utf-8") as f:
@@ -385,7 +387,14 @@ def process_renpy_game(renpy_dir, translator_fn, progress_cb=None):
                     f'    new "{_escape_renpy_str(translated_text)}"\n\n'
                 )
                 written += 1
-        if written == 0:
-            f.write('    old "Start"\n    new "Başla"\n')
     stats["written_translations"] = written
+    if written == 0:
+        try:
+            os.unlink(init_file)
+        except OSError:
+            pass
+        raise ValueError(
+            "Ren'Py için gerçek Türkçe çeviri üretilemedi. "
+            "Kaynak metinler aynı kaldı; sahte başarı veya örnek Start çevirisi yazılmadı."
+        )
     return stats
