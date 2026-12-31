@@ -1459,6 +1459,13 @@ class MainActivity : AppCompatActivity() {
             }
             modelsListContainer.addView(emptyCard)
             radioOffline.text = "Çevrimdışı Yerel AI (Model Yok)"
+            if (::homeModelSpinner.isInitialized) {
+                homeModelSpinner.adapter = ArrayAdapter(
+                    this, android.R.layout.simple_spinner_item,
+                    listOf("Model yok — Modeller sekmesinden ekleyin")
+                ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+                homeModelSpinner.isEnabled = false
+            }
             return
         }
 
@@ -1466,6 +1473,14 @@ class MainActivity : AppCompatActivity() {
             selectedOfflineModelName = models.first().name
         }
         radioOffline.text = "Çevrimdışı Yerel AI (Aktif: $selectedOfflineModelName)"
+        if (::homeModelSpinner.isInitialized) {
+            val modelNames = models.map { it.name }
+            homeModelSpinner.adapter = ArrayAdapter(
+                this, android.R.layout.simple_spinner_item, modelNames
+            ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+            homeModelSpinner.isEnabled = true
+            homeModelSpinner.setSelection(modelNames.indexOf(selectedOfflineModelName).coerceAtLeast(0))
+        }
 
         for (dir in models) {
             val sizeMb = dir.walkTopDown().filter { it.isFile }.sumOf { it.length() } / (1024 * 1024)
@@ -1785,8 +1800,8 @@ class MainActivity : AppCompatActivity() {
                     modelsDir,
                     progressCallback,
                     selectedOfflineModelName ?: "",
-                    languageOptions.getOrNull(sourceLangSpinner.selectedItemPosition)?.second ?: "en",
-                    languageOptions.getOrNull(targetLangSpinner.selectedItemPosition)?.second ?: "tr",
+                    sourceCode,
+                    targetCode,
                     if (onlineProviderSpinner.selectedItemPosition == 1) "mymemory" else "google"
                 ).toString()
 
