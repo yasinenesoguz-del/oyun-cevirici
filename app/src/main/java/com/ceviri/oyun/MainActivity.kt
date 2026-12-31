@@ -87,6 +87,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var modelsHeaderCard: LinearLayout
     private lateinit var modelsDescText: TextView
     private lateinit var btnImportModel: Button
+    private lateinit var btnTestModel: Button
     private lateinit var modelsListContainer: LinearLayout
 
     private lateinit var readyHeaderCard: LinearLayout
@@ -765,15 +766,59 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener { importModelLauncher.launch("application/zip") }
         }
 
+        btnTestModel = Button(this).apply {
+            text = "✓ Seçili Modeli Gerçek Çeviriyle Test Et"
+            textSize = 13f
+            isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                96
+            ).apply { setMargins(0, 10, 0, 0) }
+            setOnClickListener { testSelectedOfflineModel() }
+        }
+
         modelsHeaderCard.addView(mTitle)
         modelsHeaderCard.addView(modelsDescText)
         modelsHeaderCard.addView(btnImportModel)
+        modelsHeaderCard.addView(btnTestModel)
         pageModels.addView(modelsHeaderCard)
 
         modelsListContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
         pageModels.addView(modelsListContainer)
+    }
+
+    private fun testSelectedOfflineModel() {
+        val modelName = selectedOfflineModelName
+        if (modelName.isNullOrBlank()) {
+            Toast.makeText(this, "Önce bir çevrimdışı model içe aktarın.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        btnTestModel.isEnabled = false
+        modelsDescText.text = "Model test ediliyor: gerçek İngilizce → Türkçe çeviri deneniyor..."
+        appendLog("[MODEL TEST] $modelName için gerçek çeviri testi başlatıldı.")
+        thread {
+            try {
+                val bridge = Python.getInstance().getModule("engine_bridge")
+                val modelsDir = File(filesDir, "ai_models").absolutePath
+                val result = bridge.callAttr("test_offline_model", modelsDir, modelName).toString()
+                runOnUiThread {
+                    modelsDescText.text = result
+                    appendLog("[MODEL TEST BAŞARILI] $result")
+                    Toast.makeText(this, "Model gerçek çeviri üretti.", Toast.LENGTH_LONG).show()
+                    btnTestModel.isEnabled = true
+                }
+            } catch (e: Exception) {
+                val detail = e.message ?: "Model testinde bilinmeyen hata."
+                runOnUiThread {
+                    modelsDescText.text = "Model doğrulanamadı: $detail"
+                    appendLog("[MODEL TEST BAŞARISIZ] $detail")
+                    Toast.makeText(this, "Model testi başarısız. Ayrıntılar Günlükte.", Toast.LENGTH_LONG).show()
+                    btnTestModel.isEnabled = true
+                }
+            }
+        }
     }
 
     private fun buildReadyApksTab() {
@@ -1327,6 +1372,8 @@ class MainActivity : AppCompatActivity() {
         modelsDescText.setTextColor(subCol)
         btnImportModel.setTextColor(titleCol)
         btnImportModel.background = makeRoundedCard(if (isDarkMode) "#222630" else "#F5F1EB", cardBorder, 18f)
+        btnTestModel.setTextColor(Color.WHITE)
+        btnTestModel.background = makeRoundedCard("#1F6F4A", "#18583B", 18f)
 
         readyHeaderCard.background = makeRoundedCard(cardBg, cardBorder, 22f)
         readyTitleText.setTextColor(titleCol)
@@ -1444,7 +1491,8 @@ class MainActivity : AppCompatActivity() {
                     mode,
                     workDir,
                     modelsDir,
-                    progressCallback
+                    progressCallback,
+                    selectedOfflineModelName ?: ""
                 ).toString()
 
                 updateProgress(88, "APK dijital olarak imzalanıyor...", "Ne Yapılıyor: 64-bit güvenlik sertifikası APK paketine yazılıyor.")
