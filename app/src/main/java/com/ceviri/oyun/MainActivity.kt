@@ -393,11 +393,11 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        navBtnTranslate = createNavButton("Çeviri", 0)
-        navBtnModels = createNavButton("Modeller", 1)
-        navBtnReadyApks = createNavButton("Hazır APK", 2)
-        navBtnSystem = createNavButton("Sistem", 3)
-        navBtnDiagnostics = createNavButton("Hata Merkezi", 4)
+        navBtnTranslate = createNavButton("⌂\\nÇeviri", 0)
+        navBtnModels = createNavButton("✧\\nModeller", 1)
+        navBtnReadyApks = createNavButton("▣\\nAPK", 2)
+        navBtnSystem = createNavButton("⚙\\nSistem", 3)
+        navBtnDiagnostics = createNavButton("⚠\\nHata", 4)
 
         bottomNavBar.addView(navBtnTranslate)
         bottomNavBar.addView(navBtnModels)
@@ -412,11 +412,13 @@ class MainActivity : AppCompatActivity() {
     private fun createNavButton(label: String, index: Int): Button {
         return Button(this).apply {
             text = label
-            textSize = 11f
+            textSize = 10f
+            gravity = Gravity.CENTER
             isAllCaps = false
-            setPadding(6, 0, 6, 0)
-            layoutParams = LinearLayout.LayoutParams(0, 96, 1f).apply {
-                setMargins(6, 0, 6, 0)
+            setPadding(2, 0, 2, 0)
+            minWidth = 0
+            layoutParams = LinearLayout.LayoutParams(0, 104, 1f).apply {
+                setMargins(3, 0, 3, 0)
             }
             setOnClickListener { switchTab(index) }
         }
