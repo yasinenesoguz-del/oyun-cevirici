@@ -213,7 +213,11 @@ def _extract_strings_from_rpyc(rpyc_path, stats=None):
     """RPYC sıkıştırılmış pickle akışlarındaki metin opcode'larını güvenli okur."""
     found = []
     if stats is None:
-        stats = {"rpyc_opcodes": 0, "rpyc_text_candidates": 0, "rpyc_accepted": 0}
+        stats = {}
+    # Callers may pass a shared/partial statistics dictionary.
+    stats.setdefault("rpyc_opcodes", 0)
+    stats.setdefault("rpyc_text_candidates", 0)
+    stats.setdefault("rpyc_accepted", 0)
     try:
         with open(rpyc_path, "rb") as f:
             raw = f.read()
