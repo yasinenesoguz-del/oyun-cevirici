@@ -129,7 +129,7 @@ LIBRARY_UI_WORDS = {
     "status", "stats", "map", "quests", "journal", "shop", "buy", "sell", "use",
     "equip", "drop", "locked", "unlocked", "chapter", "episode", "day", "night",
     "morning", "afternoon", "evening", "oh", "ah", "hey", "hello", "hi", "hmm",
-    "thanks", "sorry", "wait", "stop", "look", "come", "go"
+    "thanks", "sorry", "wait", "stop", "look", "come", "go", "right", "left"
 }
 
 def is_library_player_text(value, allow_single_word=False):
