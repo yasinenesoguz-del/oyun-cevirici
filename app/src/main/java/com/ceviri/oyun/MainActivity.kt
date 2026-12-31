@@ -68,6 +68,17 @@ class MainActivity : AppCompatActivity() {
     private lateinit var gameNameText: TextView
     private lateinit var gameMetaText: TextView
     private lateinit var btnSelectApk: Button
+    private lateinit var languageCard: LinearLayout
+    private lateinit var sourceLangSpinner: Spinner
+    private lateinit var targetLangSpinner: Spinner
+    private lateinit var onlineProviderSpinner: Spinner
+    private lateinit var homeModelSpinner: Spinner
+    private val languageOptions = listOf(
+        "English" to "en", "Deutsch (Almanca)" to "de", "Türkçe" to "tr",
+        "Français" to "fr", "Español" to "es", "Italiano" to "it",
+        "Português" to "pt", "Русский" to "ru", "日本語" to "ja",
+        "한국어" to "ko", "中文 (简体)" to "zh-CN", "العربية" to "ar"
+    )
     private lateinit var modeCard: LinearLayout
     private lateinit var modeTitleText: TextView
     private lateinit var modeGroup: RadioGroup
@@ -509,6 +520,62 @@ class MainActivity : AppCompatActivity() {
         }
         pageTranslate.addView(btnSelectApk)
 
+        languageCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(24, 20, 24, 20)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { setMargins(0, 0, 0, 16) }
+        }
+        val languageTitle = TextView(this).apply {
+            text = "2. KAYNAK VE HEDEF DİL"
+            textSize = 12f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, 12)
+            setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
+        }
+        val languageRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val sourceColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val targetColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        sourceLangSpinner = Spinner(this)
+        targetLangSpinner = Spinner(this)
+        val languageNames = languageOptions.map { it.first }
+        val languageAdapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, languageNames).also {
+            it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        sourceLangSpinner.adapter = languageAdapter
+        targetLangSpinner.adapter = languageAdapter
+        val savedPrefs = getSharedPreferences("red_game_prefs", Context.MODE_PRIVATE)
+        sourceLangSpinner.setSelection(savedPrefs.getInt("source_lang_index", 0).coerceIn(languageOptions.indices))
+        targetLangSpinner.setSelection(savedPrefs.getInt("target_lang_index", 2).coerceIn(languageOptions.indices))
+        sourceColumn.addView(TextView(this).apply {
+            text = "Şu dilden"
+            textSize = 11f
+            setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
+        })
+        sourceColumn.addView(sourceLangSpinner)
+        targetColumn.addView(TextView(this).apply {
+            text = "Şu dile"
+            textSize = 11f
+            setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
+        })
+        targetColumn.addView(targetLangSpinner)
+        languageRow.addView(sourceColumn)
+        languageRow.addView(targetColumn)
+        languageCard.addView(languageTitle)
+        languageCard.addView(languageRow)
+        pageTranslate.addView(languageCard)
+
         modeCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(24, 20, 24, 20)
@@ -519,7 +586,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         modeTitleText = TextView(this).apply {
-            text = "2. ÇEVİRİ MOTORU SEÇİMİ"
+            text = "3. ÇEVİRİ MOTORU / MODELİ"
             textSize = 12f
             setTypeface(null, Typeface.BOLD)
             setPadding(0, 0, 0, 8)
@@ -542,10 +609,49 @@ class MainActivity : AppCompatActivity() {
 
         modeCard.addView(modeTitleText)
         modeCard.addView(modeGroup)
+
+        val onlineProviderLabel = TextView(this).apply {
+            text = "Çevrimiçi ücretsiz çeviri motoru"
+            textSize = 11f
+            setPadding(0, 12, 0, 4)
+            setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
+        }
+        onlineProviderSpinner = Spinner(this)
+        val providerAdapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_item,
+            listOf("Google Translate — ücretsiz", "MyMemory — ücretsiz")
+        ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        onlineProviderSpinner.adapter = providerAdapter
+        onlineProviderSpinner.setSelection(savedPrefs.getInt("online_provider_index", 0).coerceIn(0, 1))
+
+        val homeModelLabel = TextView(this).apply {
+            text = "Yüklü çevrimdışı model"
+            textSize = 11f
+            setPadding(0, 12, 0, 4)
+            setTextColor(Color.parseColor(if (isDarkMode) "#ADB5BD" else "#5C534B"))
+        }
+        homeModelSpinner = Spinner(this)
+        homeModelSpinner.adapter = ArrayAdapter(
+            this, android.R.layout.simple_spinner_item, listOf("Model yükleniyor…")
+        ).also { it.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        homeModelSpinner.isEnabled = false
+        homeModelSpinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                val chosen = parent?.getItemAtPosition(position)?.toString().orEmpty()
+                if (chosen.isNotBlank() && !chosen.startsWith("Model yok") && !chosen.startsWith("Model yükleniyor")) {
+                    selectedOfflineModelName = chosen
+                }
+            }
+        }
+        modeCard.addView(onlineProviderLabel)
+        modeCard.addView(onlineProviderSpinner)
+        modeCard.addView(homeModelLabel)
+        modeCard.addView(homeModelSpinner)
         pageTranslate.addView(modeCard)
 
         btnStart = Button(this).apply {
-            text = "3. TÜRKÇEYE ÇEVİR VE APK OLUŞTUR"
+            text = "3. ÇEVİR VE APK OLUŞTUR"
             textSize = 14f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
@@ -1466,6 +1572,7 @@ class MainActivity : AppCompatActivity() {
         btnSelectApk.setTextColor(titleCol)
         btnSelectApk.background = makeRoundedCard(if (isDarkMode) "#222630" else "#FFFFFF", cardBorder, 20f)
 
+        languageCard.background = makeRoundedCard(cardBg, cardBorder, 22f)
         modeCard.background = makeRoundedCard(cardBg, cardBorder, 22f)
         modeTitleText.setTextColor(subCol)
         radioOnline.setTextColor(titleCol)
@@ -1618,6 +1725,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         val mode = if (modeGroup.checkedRadioButtonId == 2) "offline" else "online"
+        val prefs = getSharedPreferences("red_game_prefs", Context.MODE_PRIVATE)
+        prefs.edit()
+            .putInt("source_lang_index", sourceLangSpinner.selectedItemPosition)
+            .putInt("target_lang_index", targetLangSpinner.selectedItemPosition)
+            .putInt("online_provider_index", onlineProviderSpinner.selectedItemPosition)
+            .apply()
+        val sourceCode = languageOptions.getOrNull(sourceLangSpinner.selectedItemPosition)?.second ?: "en"
+        val targetCode = languageOptions.getOrNull(targetLangSpinner.selectedItemPosition)?.second ?: "tr"
+        val providerName = if (onlineProviderSpinner.selectedItemPosition == 1) "MyMemory" else "Google Translate"
+        if (mode == "offline" && (sourceCode != "en" || targetCode != "tr")) {
+            showErrorSolver(
+                "MODEL_LANGUAGE",
+                "Bu model dil çiftini desteklemiyor",
+                "Şu an doğrulanmış yerel model İngilizce → Türkçe içindir. $sourceCode → $targetCode için çevrimiçi motoru seçin veya uygun dil çiftine ait bir model yükleyin."
+            )
+            return
+        }
         val rawOutput = File(workspaceRoot, "translated_unsigned.apk")
         val safeGameName = gameNameText.text.toString()
             .replace(Regex("[^a-zA-Z0-9_-]"), "_")
@@ -1635,7 +1759,7 @@ class MainActivity : AppCompatActivity() {
         errorSolverCard.visibility = View.GONE
         btnInstallApk.visibility = View.GONE
         updateProgress(1, "Çeviri motoru hazırlanıyor...", "Ne Yapılıyor: ${mode.uppercase()} motoru başlatılıyor ve disk alanı hazırlanıyor.")
-        appendLog("[İŞLEM] Çeviri başladı (Mod: ${mode.uppercase()}, APK: $apkMb MB)...")
+        appendLog("[İŞLEM] Çeviri başladı ($sourceCode → $targetCode, Mod: ${mode.uppercase()}, Motor: $providerName, APK: $apkMb MB)...")
 
         thread {
             try {
@@ -1660,7 +1784,10 @@ class MainActivity : AppCompatActivity() {
                     workDir,
                     modelsDir,
                     progressCallback,
-                    selectedOfflineModelName ?: ""
+                    selectedOfflineModelName ?: "",
+                    languageOptions.getOrNull(sourceLangSpinner.selectedItemPosition)?.second ?: "en",
+                    languageOptions.getOrNull(targetLangSpinner.selectedItemPosition)?.second ?: "tr",
+                    if (onlineProviderSpinner.selectedItemPosition == 1) "mymemory" else "google"
                 ).toString()
 
                 updateProgress(88, "APK dijital olarak imzalanıyor...", "Ne Yapılıyor: 64-bit güvenlik sertifikası APK paketine yazılıyor.")
