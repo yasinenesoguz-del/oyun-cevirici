@@ -169,7 +169,13 @@ def diagnose_exception(exc):
         return (
             "[HATA TÜRÜ: Eksik Çevrimdışı Model Dosyası]\n"
             "• SEBEP: İçe aktarılan ZIP paketinde '.onnx' model dosyaları veya 'vocab.json' sözlük dosyası bulunamadı.\n"
-            "• ÇÖZÜM: encoder_model.onnx, decoder_model.onnx, vocab.json ve config.json dosyalarını ZIP içine koyup tekrar yükleyin."
+            "• ÇÖZÜM: Desteklenen paket yapısında encoder, decoder ve vocab/tokenizer JSON dosyalarının aynı model klasöründe olduğundan emin olun."
+        )
+    if "Geçerli model bulunamadı" in raw or "ONNX modeli eksik" in raw or "Tokenizer" in raw:
+        return (
+            "[HATA TÜRÜ: Çevrimdışı Model Uyumsuzluğu]\\n"
+            "• SEBEP: Model dosyaları mevcut olsa da beklenen encoder/decoder/tokenizer yapısı eşleşmiyor olabilir.\\n"
+            "• ÇÖZÜM: Modeller sekmesinde seçili modeli gerçek çeviri testiyle doğrulayın; başarısızsa doğru dil çifti ve desteklenen ONNX dışa aktarımını kullanın."
         )
     if "Henüz harici bir model" in raw:
         return (
@@ -183,17 +189,23 @@ def diagnose_exception(exc):
             "• SEBEP: Bu APK içinde desteklenen motor klasörleri bulunamadı.\n"
             "• ÇÖZÜM: Desteklenenler: Ren'Py, HTML/RPG Maker MV-MZ, TyranoScript, Kirikiri (.xp3), RPG Maker XP/VX/Ace."
         )
+    if "Google Translate ücretsiz uç noktasına" in raw:
+        return (
+            "[HATA TÜRÜ: Çevrimiçi Çeviri Sunucusuna Erişilemiyor]\\n"
+            "• SEBEP: Ücretsiz Google Translate uç noktası yanıt vermedi veya istek sınırına takıldı.\\n"
+            "• ÇÖZÜM: Bir süre bekleyip yeniden deneyin ya da çevrimdışı modelinizi gerçek çeviri testiyle doğrulayın. Kaydedilmiş çeviri hafızası korunur."
+        )
     if "Connection" in err_type or "Timeout" in err_type or "Max retries" in raw or "NameResolutionError" in raw:
         return (
             f"[HATA TÜRÜ: İnternet Bağlantı Sorunu ({err_type})]\n"
             "• SEBEP: Çevrimiçi çeviri sunucusuna ulaşılamadı veya bağlantınız işlem sırasında koptu.\n"
-            "• ÇÖZÜM: O ana kadar çevrilen satırlar SQLite önbelleğine kaydedildi; alttaki butondan kaldığınız yerden devam edin."
+            "• ÇÖZÜM: Daha önce SQLite'a kaydedilmiş çeviriler korunur; son tamamlanmamış grup yeniden çevrilebilir. Bağlantı düzeldikten sonra tekrar deneyin."
         )
     if isinstance(exc, MemoryError) or "OutOfMemory" in raw or "No space" in raw or "ENOSPC" in raw:
         return (
             "[HATA TÜRÜ: Yetersiz RAM veya Depolama Belleği]\n"
             "• SEBEP: Büyük boyutlu oyun dosyası çıkartılırken telefon belleği veya geçici alan doldu.\n"
-            "• ÇÖZÜM: Alttaki 'Artıkları Temizle ve Harici Diske Taşı' butonuna basarak devam edin."
+            "• ÇÖZÜM: Geçici çalışma alanında yeterli boş alan açın. Uygulama yeniden denendiğinde geçici dosyaları tekrar oluşturacaktır."
         )
     if isinstance(exc, PermissionError) or "Permission denied" in raw:
         return (
@@ -704,9 +716,9 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                         new_pairs[orig] = final_tr
 
                     completed += len(batch)
-                    if len(new_pairs) >= 50:
-                        tm_db.save_many(new_pairs)
-                        new_pairs.clear()
+                    # Commit each completed batch so a later network error never loses prior work.
+                    tm_db.save_many(new_pairs, scope=cache_scope)
+                    new_pairs.clear()
 
                     pct = 32 + int((completed / max(1, total_new)) * 50)
                     sample_tr = cached_map.get(batch[-1][0], "")[:55]
@@ -717,7 +729,7 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
                         f"Ne Yapılıyor: 5 paralel kanal ile cümleler çevrilip etiketler geri yerleştiriliyor.\nSon Çeviri: \"{sample_tr}\""
                     )
 
-        tm_db.save_many(new_pairs)
+        tm_db.save_many(new_pairs, scope=cache_scope)
 
     tm_db.close()
     return [cached_map.get(ln, ln) for ln in lines]
