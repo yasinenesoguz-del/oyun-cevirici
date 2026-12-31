@@ -158,7 +158,9 @@ class TranslationMemoryDB:
             hash_to_text[digest] = text
             exact_hashes.append(digest)
             if global_scope:
-                global_hashes.append(self._hash(text, global_scope))
+                global_digest = self._hash(text, global_scope)
+                global_hashes.append(global_digest)
+                hash_to_text[global_digest] = text
 
         # Keep each IN query below SQLite's conservative 999-variable limit.
         for hashes, approved_only in ((exact_hashes, False), (global_hashes, True)):
