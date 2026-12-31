@@ -8,6 +8,7 @@ import zipfile
 import sqlite3
 import hashlib
 import traceback
+import stat
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from deep_translator import GoogleTranslator
 
@@ -263,27 +264,79 @@ class OfflineModelManager:
         self.max_piece_len = 16
 
     def import_model_zip(self, zip_path):
+        """Safely extract and structurally validate a model package before activating it."""
+        base_name = os.path.splitext(os.path.basename(zip_path))[0]
+        if base_name == "imported_model":
+            base_name = "opus_mt_en_tr"
+        target_dir = os.path.realpath(os.path.join(self.models_dir, base_name))
+        base_dir = os.path.realpath(self.models_dir)
+        if os.path.commonpath((base_dir, target_dir)) != base_dir:
+            raise ValueError("Model klasör adı güvenli değil.")
+
+        staging_dir = target_dir + ".importing"
+        if os.path.exists(staging_dir):
+            shutil.rmtree(staging_dir, ignore_errors=True)
+        os.makedirs(staging_dir, exist_ok=True)
+
         try:
-            base_name = os.path.splitext(os.path.basename(zip_path))[0]
-            if base_name == "imported_model":
-                base_name = "opus_mt_en_tr"
-            target_dir = os.path.join(self.models_dir, base_name)
+            with zipfile.ZipFile(zip_path, "r") as zf:
+                for info in zf.infolist():
+                    normalized = info.filename.replace("\\", "/")
+                    parts = normalized.split("/")
+                    if (
+                        normalized.startswith("/")
+                        or any(part in ("", ".", "..") for part in parts if part != "")
+                        or (len(normalized) > 1 and normalized[1] == ":")
+                    ):
+                        raise ValueError(f"ZIP içinde güvenli olmayan yol var: {info.filename}")
+                    mode = (info.external_attr >> 16) & 0xFFFF
+                    if stat.S_ISLNK(mode):
+                        raise ValueError(f"ZIP sembolik bağlantı içeriyor: {info.filename}")
+
+                    destination = os.path.realpath(os.path.join(staging_dir, *parts))
+                    if os.path.commonpath((os.path.realpath(staging_dir), destination)) != os.path.realpath(staging_dir):
+                        raise ValueError(f"ZIP dışına çıkan dosya engellendi: {info.filename}")
+                    if info.is_dir():
+                        os.makedirs(destination, exist_ok=True)
+                        continue
+                    os.makedirs(os.path.dirname(destination), exist_ok=True)
+                    with zf.open(info, "r") as src, open(destination, "wb") as dst:
+                        shutil.copyfileobj(src, dst)
+
+            onnx_files = glob.glob(os.path.join(staging_dir, "**", "*.onnx"), recursive=True)
+            json_files = glob.glob(os.path.join(staging_dir, "**", "*.json"), recursive=True)
+            if onnx_files:
+                has_encoder = any("encoder" in os.path.basename(p).lower() for p in onnx_files)
+                has_decoder = any(
+                    "decoder" in os.path.basename(p).lower()
+                    and "with_past" not in os.path.basename(p).lower()
+                    for p in onnx_files
+                )
+                has_vocab = any(
+                    "vocab" in os.path.basename(p).lower()
+                    or "tokenizer" in os.path.basename(p).lower()
+                    for p in json_files
+                )
+                if not (has_encoder and has_decoder and has_vocab):
+                    raise FileNotFoundError(
+                        "ONNX paketi eksik: encoder, decoder ve vocab/tokenizer JSON birlikte bulunmalı."
+                    )
+            elif not any(
+                os.path.basename(p).lower() not in ("config.json", "tokenizer.json")
+                and "vocab" not in os.path.basename(p).lower()
+                for p in json_files
+            ):
+                raise FileNotFoundError(
+                    "Paket kullanılabilir bir ONNX modeli veya düz çeviri sözlüğü içermiyor."
+                )
+
             if os.path.exists(target_dir):
                 shutil.rmtree(target_dir)
-            os.makedirs(target_dir, exist_ok=True)
-
-            with zipfile.ZipFile(zip_path, 'r') as zf:
-                zf.extractall(target_dir)
-
-            onnx_files = glob.glob(os.path.join(target_dir, "**", "*.onnx"), recursive=True)
-            json_files = glob.glob(os.path.join(target_dir, "**", "*.json"), recursive=True)
-            if not onnx_files and not json_files:
-                raise FileNotFoundError("Seçilen pakette '.onnx' model veya '.json' sözlük dosyası bulunamadı!")
-            if onnx_files and not json_files:
-                raise FileNotFoundError("ONNX modelinin yanında 'vocab.json' ve 'config.json' dosyaları bulunamadı!")
+            os.replace(staging_dir, target_dir)
             return target_dir
-        except Exception as e:
-            raise RuntimeError(diagnose_exception(e))
+        except Exception as exc:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+            raise RuntimeError(diagnose_exception(exc)) from exc
 
     def load_active_model(self, model_name=None):
         """Load exactly one model directory; never mix vocabularies from different models."""
@@ -294,8 +347,11 @@ class OfflineModelManager:
         self.decoder_path = None
 
         if model_name:
-            root = os.path.realpath(os.path.join(self.models_dir, model_name))
             base = os.path.realpath(self.models_dir)
+            if model_name == os.path.basename(os.path.normpath(self.models_dir)):
+                root = base
+            else:
+                root = os.path.realpath(os.path.join(base, model_name))
             if os.path.commonpath((base, root)) != base or not os.path.isdir(root):
                 raise FileNotFoundError("Seçilen çevrimdışı model klasörü bulunamadı.")
             candidate_roots = [root]
