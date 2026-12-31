@@ -219,13 +219,21 @@ def translation_library_list_json(db_path, query="", status_filter="all", limit=
             where.append("status=?")
             args.append(status_filter)
         clause = (" WHERE " + " AND ".join(where)) if where else ""
-        total = db.conn.execute("SELECT COUNT(*) FROM translations").fetchone()[0]
-        approved = db.conn.execute("SELECT COUNT(*) FROM translations WHERE status='approved'").fetchone()[0]
-        machine = db.conn.execute("SELECT COUNT(*) FROM translations WHERE status='machine'").fetchone()[0]
-        legacy = db.conn.execute("SELECT COUNT(*) FROM translations WHERE status='legacy'").fetchone()[0]
+        visible = "scope NOT LIKE 'library:global:%'"
+        total = db.conn.execute(f"SELECT COUNT(*) FROM translations WHERE {visible}").fetchone()[0]
+        approved = db.conn.execute(
+            f"SELECT COUNT(*) FROM translations WHERE {visible} AND status='approved'"
+        ).fetchone()[0]
+        machine = db.conn.execute(
+            f"SELECT COUNT(*) FROM translations WHERE {visible} AND status='machine'"
+        ).fetchone()[0]
+        legacy = db.conn.execute(
+            f"SELECT COUNT(*) FROM translations WHERE {visible} AND status='legacy'"
+        ).fetchone()[0]
         rows = db.conn.execute(
-            "SELECT src_hash, src, dst, scope, status, origin, updated_at FROM translations"
-            + clause + " ORDER BY updated_at DESC, src COLLATE NOCASE LIMIT ?",
+            "SELECT src_hash, src, dst, scope, status, origin, updated_at FROM translations WHERE "
+            + visible + (" AND " + " AND ".join(where) if where else "")
+            + " ORDER BY updated_at DESC, src COLLATE NOCASE LIMIT ?",
             args + [limit]
         ).fetchall()
         payload = {
