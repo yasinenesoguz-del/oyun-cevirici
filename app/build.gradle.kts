@@ -61,6 +61,7 @@ dependencies {
     implementation("com.android.tools.build:apksig:8.5.1")
     implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.2")
+    implementation("io.github.eix128:sentencepiece4j:1.0.2")
     implementation("dev.rikka.shizuku:api:13.1.5")
     implementation("dev.rikka.shizuku:provider:13.1.5")
 }

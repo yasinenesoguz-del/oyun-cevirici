@@ -1498,6 +1498,17 @@ class MainActivity : AppCompatActivity() {
         modelsHeaderCard.addView(mTitle)
         modelsHeaderCard.addView(modelsDescText)
         modelsHeaderCard.addView(btnImportModel)
+        val btnDownloadToz = Button(this).apply {
+            text = "↓ Töz-Çevir-1 Modelini İndir (Ücretsiz)"
+            textSize = 13f
+            isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                96
+            ).apply { setMargins(0, 10, 0, 0) }
+            setOnClickListener { downloadTozModel() }
+        }
+        modelsHeaderCard.addView(btnDownloadToz)
         modelsHeaderCard.addView(btnTestModel)
         pageModels.addView(modelsHeaderCard)
 
@@ -1505,6 +1516,90 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
         }
         pageModels.addView(modelsListContainer)
+    }
+
+    private fun downloadTozModel() {
+        val modelName = "toz-cevir-1-android-onnx"
+        val modelsDir = File(filesDir, "ai_models")
+        val installedDir = File(modelsDir, modelName)
+        if (installedDir.exists() && File(installedDir, "config.json").exists()) {
+            selectedOfflineModelName = modelName
+            refreshInstalledModelsList()
+            Toast.makeText(this, "Töz-Çevir-1 zaten yüklü.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        btnTestModel.isEnabled = false
+        showLoading("Töz-Çevir-1 modeli indiriliyor...")
+        appendLog("[MODEL] Töz-Çevir-1 ONNX paketi indiriliyor.")
+        thread {
+            val zipFile = File(cacheDir, "toz-cevir-1-android-onnx.zip")
+            var connection: java.net.HttpURLConnection? = null
+            try {
+                val url = java.net.URL(
+                    "https://github.com/yasinenesoguz-del/oyun-cevirici/releases/download/toz-onnx-v1.0.0/toz-cevir-1-android-onnx.zip"
+                )
+                val conn = (url.openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 20000
+                    readTimeout = 120000
+                    instanceFollowRedirects = true
+                    requestMethod = "GET"
+                }
+                connection = conn
+                conn.connect()
+                val code = conn.responseCode
+                if (code !in 200..299) {
+                    throw IllegalStateException(
+                        "Model paketi henüz yayınlanmamış veya indirilemiyor (HTTP $code)."
+                    )
+                }
+                conn.inputStream.use { input ->
+                    FileOutputStream(zipFile).use { output ->
+                        val buffer = ByteArray(1024 * 1024)
+                        var copied = 0L
+                        val total = conn.contentLengthLong
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            copied += count
+                            if (total > 0) {
+                                val percent = (copied * 100 / total).toInt().coerceIn(1, 99)
+                                runOnUiThread { showLoading("Töz-Çevir-1 indiriliyor: %$percent") }
+                            }
+                        }
+                    }
+                }
+
+                val bridge = Python.getInstance().getModule("engine_bridge")
+                val manager = bridge.callAttr("OfflineModelManager", modelsDir.absolutePath)
+                manager.callAttr("import_model_zip", zipFile.absolutePath)
+                manager.callAttr("close")
+                selectedOfflineModelName = modelName
+                getSharedPreferences("red_game_prefs", Context.MODE_PRIVATE)
+                    .edit().putString("selected_offline_model", modelName).apply()
+                runOnUiThread {
+                    hideLoading()
+                    btnTestModel.isEnabled = true
+                    refreshInstalledModelsList()
+                    modelsDescText.text = "Töz-Çevir-1 indirildi. Kullanımdan önce gerçek çeviri testi yapın."
+                    appendLog("[MODEL] Töz-Çevir-1 paketi indirildi ve dosya yapısı doğrulandı.")
+                    Toast.makeText(this, "Töz-Çevir-1 yüklendi. Şimdi test edebilirsiniz.", Toast.LENGTH_LONG).show()
+                }
+            } catch (e: Exception) {
+                zipFile.delete()
+                val detail = e.message ?: "Bilinmeyen indirme hatası."
+                runOnUiThread {
+                    hideLoading()
+                    btnTestModel.isEnabled = true
+                    modelsDescText.text = "Töz modeli indirilemedi: $detail"
+                    appendLog("[MODEL HATASI] Töz-Çevir-1: $detail")
+                    Toast.makeText(this, detail, Toast.LENGTH_LONG).show()
+                }
+            } finally {
+                connection?.disconnect()
+            }
+        }
     }
 
     private fun testSelectedOfflineModel() {
@@ -1988,6 +2083,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
+        val savedModel = getSharedPreferences("red_game_prefs", Context.MODE_PRIVATE)
+            .getString("selected_offline_model", null)
+        if (selectedOfflineModelName == null) selectedOfflineModelName = savedModel
         if (selectedOfflineModelName == null || models.none { it.name == selectedOfflineModelName }) {
             selectedOfflineModelName = models.first().name
         }
