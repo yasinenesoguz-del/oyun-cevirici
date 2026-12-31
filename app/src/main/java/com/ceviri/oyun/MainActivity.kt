@@ -46,6 +46,7 @@ class MainActivity : AppCompatActivity() {
     private var selectedOfflineModelName: String? = null
     private var isTranslating: Boolean = false
     private var lastErrorCode: String = ""
+    private var lastProgressPercent: Int = 0
 
     private lateinit var rootContainer: LinearLayout
     private lateinit var topHeaderBar: LinearLayout
@@ -200,7 +201,7 @@ class MainActivity : AppCompatActivity() {
                     zipFile.delete()
 
                     runOnUiThread {
-                        updateProgress(72, "Model paketi içe aktarıldı — gerçek test bekliyor", "Ne Yapılıyor: Dosya yapısı kontrol edildi. Modelin gerçekten çeviri yaptığı, Modeller sekmesindeki test tamamlanana kadar doğrulanmış sayılmayacak.")
+                        updateProgress(0, "Model paketi içe aktarıldı — gerçek test bekliyor", "Ne Yapılıyor: Dosya yapısı kontrol edildi. Modelin gerçekten çeviri yaptığı, Modeller sekmesindeki test tamamlanana kadar doğrulanmış sayılmayacak.")
                         appendLog("[MODEL] Paket içe aktarıldı. Gerçek çeviri testi henüz yapılmadı.")
                         refreshInstalledModelsList()
                     }
@@ -1558,9 +1559,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateProgress(percent: Int, text: String, detail: String = "") {
         runOnUiThread {
-            val safePct = percent.coerceIn(0, 100)
-            progressBar.progress = safePct
-            progressPercentText.text = "%$safePct"
+            if (isTranslating && percent in 0..99 && percent < lastProgressPercent) {
+                // Some engines report a new file's local counter. Show an honest spinner
+                // instead of making the overall progress bar jump backwards or lie.
+                progressBar.isIndeterminate = true
+                progressPercentText.text = "…"
+            } else {
+                progressBar.isIndeterminate = false
+                val safePct = percent.coerceIn(0, 100)
+                progressBar.progress = safePct
+                progressPercentText.text = "%$safePct"
+                lastProgressPercent = safePct
+            }
             statusText.text = text
             if (::diagnosticsSummaryText.isInitialized) {
                 diagnosticsSummaryText.text = if (detail.isBlank()) text else "$text\n\n$detail"
@@ -1602,6 +1612,8 @@ class MainActivity : AppCompatActivity() {
         val modelsDir = File(filesDir, "ai_models").absolutePath
 
         isTranslating = true
+        lastProgressPercent = 0
+        progressBar.isIndeterminate = false
         rootContainer.keepScreenOn = true
         btnStart.isEnabled = false
         errorSolverCard.visibility = View.GONE
