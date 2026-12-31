@@ -4,6 +4,9 @@ import zlib
 import struct
 import pickle
 import codecs
+import io
+import pickletools
+from pathlib import PurePosixPath
 
 DIALOGUE_RE = re.compile(r'^(\s*(?:[a-zA-Z0-9_]+\s+)?)"((?:[^"\\]|\\.)*)"\s*$')
 IGNORED_TL_LANGS = {
@@ -30,7 +33,13 @@ def _strip_x_prefix(name):
 
 
 def _should_skip_rpy_path(rel_path):
-    parts = [_strip_x_prefix(p.lower()) for p in rel_path.replace("\\", "/").split("/")]
+    """Dahili Ren'Py ve üretilmiş sistem yollarını çeviri havuzundan çıkarır."""
+    normalized = rel_path.replace("\\", "/").strip("/")
+    parts = [_strip_x_prefix(p.lower()) for p in normalized.split("/") if p]
+    if not parts:
+        return True
+    if any(part in ("common", "renpy") or part.startswith("_") for part in parts):
+        return True
     if "tl" in parts:
         tl_idx = parts.index("tl")
         if tl_idx + 1 < len(parts):
@@ -61,42 +70,90 @@ CODE_PATTERNS = re.compile(
 )
 
 
-def _is_translatable_game_text(text):
+def _is_clean_dialogue(text):
+    """Doğal dil diyaloglarını tutar; kod, değişken ve motor metinlerini eler."""
+    if not isinstance(text, str):
+        return False
     s = text.strip()
     if len(s) < 2 or len(s) > 420:
+        return False
+    if any(ord(ch) < 32 and ch not in "\t\r\n" for ch in s):
         return False
     low = s.lower()
     if low.endswith(SKIP_EXTS) or low.startswith(SKIP_PREFIXES):
         return False
-    if "/" in s or "\\" in s or "=" in s or "::" in s:
+    if "/" in s or "\\" in s or "=" in s or "::" in s or "://" in s:
         return False
-    if CODE_PATTERNS.match(s):
-        return False
-    if re.fullmatch(r'[\d\s\W_]+', s):
-        return False
-    if not re.search(r'[A-Za-z]', s):
+    if CODE_PATTERNS.match(s) or re.fullmatch(r"[\d\s\W_]+", s):
         return False
 
-    clean_words = re.sub(r'\[[^\[\]]+\]|\{[^{}]+\}', '', s).strip()
-    words = [w for w in clean_words.split() if re.search(r'[A-Za-z]', w)]
+    visible = re.sub(r"\{[^{}]*\}|\[[^\[\]]*\]", " ", s)
+    visible = re.sub(r"<[^<>]{1,40}>", " ", visible).strip()
+    if not re.search(r"[A-Za-z]", visible):
+        return False
+    if re.match(
+        r"^(?:def|class|import|from|lambda|return|yield|global|nonlocal|"
+        r"init|label|screen|transform|translate|define|default|python|"
+        r"jump|call|menu|play|show|hide|image|style|key|use)\b",
+        visible, flags=re.IGNORECASE,
+    ):
+        return False
+    if re.search(r"\b(?:renpy|store|config|persistent|gui|audio|style)\.[A-Za-z_]", low):
+        return False
+    if re.search(r"\b(?:kwargs|args|self|None|True|False)\b", visible):
+        return False
+
+    words = re.findall(r"[A-Za-z_][A-Za-z0-9_']*", visible)
     if not words:
         return False
-
     if len(words) == 1:
-        w_clean = re.sub(r'[^a-zA-Z]', '', words[0]).lower()
-        return w_clean in ALLOWED_SINGLE_WORDS
+        word = re.sub(r"[^A-Za-z]", "", words[0]).lower()
+        return word in ALLOWED_SINGLE_WORDS
 
-    if any(tok in s for tok in ("def ", "class ", "import ", "return ", "lambda ", "kwargs", "args")):
+    identifiers = [
+        w for w in words
+        if "_" in w or (re.search(r"[a-z][A-Z]", w) and len(w) > 3)
+        or w.startswith("__")
+    ]
+    if len(identifiers) >= max(1, (len(words) + 1) // 2):
         return False
-
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.]*\s*\([^)]*\)", visible):
+        return False
     return True
 
 
+def _is_translatable_game_text(text):
+    return _is_clean_dialogue(text)
+
+
+class _RestrictedUnpickler(pickle.Unpickler):
+    """RPA indeksinin temel veri tiplerini okur; global sınıf/fonksiyon yüklemez."""
+    def find_class(self, module, name):
+        raise pickle.UnpicklingError("RPA indeksinde global nesne yüklenemez")
+
+
+def _safe_archive_member(name):
+    if isinstance(name, bytes):
+        name = name.decode("latin1", errors="ignore")
+    if not isinstance(name, str):
+        return None
+    normalized = name.replace("\\", "/")
+    path = PurePosixPath(normalized)
+    if path.is_absolute() or any(part in ("", ".", "..") for part in path.parts):
+        return None
+    if not (normalized.lower().endswith(".rpy") or normalized.lower().endswith(".rpyc")):
+        return None
+    if _should_skip_rpy_path(normalized):
+        return None
+    return str(path)
+
 
 def _extract_rpa_archives(renpy_dir):
-    """RPA-2.0 ve RPA-3.0 arşivlerini geçici bellek/klasöre açar (oyun dosyalarını bozmaz)."""
+    """RPA indeksini güvenli unpickler ile okur ve yalnızca güvenli script yollarını açar."""
     extracted_dir = os.path.join(renpy_dir, "_rpa_extracted_temp")
-    for root, _, files in os.walk(renpy_dir):
+    os.makedirs(extracted_dir, exist_ok=True)
+    for root, dirs, files in os.walk(renpy_dir):
+        dirs[:] = [d for d in dirs if d != "_rpa_extracted_temp" and not d.startswith("_")]
         for fname in files:
             if not _strip_x_prefix(fname.lower()).endswith(".rpa"):
                 continue
@@ -105,48 +162,61 @@ def _extract_rpa_archives(renpy_dir):
                 with open(rpa_path, "rb") as f:
                     header = f.readline().decode("utf-8", errors="ignore").strip()
                     parts = header.split()
-                    if len(parts) < 2:
+                    if len(parts) < 2 or not parts[0].startswith("RPA-"):
                         continue
                     index_offset = int(parts[1], 16)
                     key = int(parts[2], 16) if len(parts) >= 3 else 0
-
+                    f.seek(0, os.SEEK_END)
+                    archive_size = f.tell()
+                    if index_offset < 0 or index_offset >= archive_size:
+                        continue
                     f.seek(index_offset)
                     index_data = zlib.decompress(f.read())
-                    index = pickle.loads(index_data, encoding="latin1")
-
+                    index = _RestrictedUnpickler(io.BytesIO(index_data), encoding="latin1").load()
+                    if not isinstance(index, dict):
+                        continue
                     for archive_name, entries in index.items():
-                        clean_name = archive_name.replace("\\", "/")
-                        low_name = clean_name.lower()
-                        if not (low_name.endswith(".rpy") or low_name.endswith(".rpyc")):
+                        safe_name = _safe_archive_member(archive_name)
+                        if not safe_name or not isinstance(entries, (list, tuple)):
                             continue
-                        if _should_skip_rpy_path(clean_name):
+                        out_path = os.path.abspath(os.path.join(extracted_dir, *safe_name.split("/")))
+                        if os.path.commonpath((os.path.abspath(extracted_dir), out_path)) != os.path.abspath(extracted_dir):
                             continue
-
-                        out_path = os.path.join(extracted_dir, clean_name)
                         os.makedirs(os.path.dirname(out_path), exist_ok=True)
                         with open(out_path, "wb") as out_f:
                             for entry in entries:
-                                offset = entry[0] ^ key
-                                length = entry[1] ^ key
+                                if not isinstance(entry, (list, tuple)) or len(entry) < 2:
+                                    continue
+                                try:
+                                    offset, length = int(entry[0]) ^ key, int(entry[1]) ^ key
+                                except (TypeError, ValueError):
+                                    continue
+                                if offset < 0 or length < 0 or offset + length > index_offset:
+                                    continue
                                 prefix = entry[2] if len(entry) > 2 else b""
                                 if isinstance(prefix, str):
-                                    prefix = prefix.encode("latin1")
-                                if prefix:
-                                    out_f.write(prefix)
+                                    prefix = prefix.encode("latin1", errors="ignore")
+                                if not isinstance(prefix, bytes):
+                                    continue
                                 f.seek(offset)
-                                out_f.write(f.read(length))
+                                payload = f.read(length)
+                                if len(payload) != length:
+                                    continue
+                                out_f.write(prefix)
+                                out_f.write(payload)
             except Exception:
-                pass
+                continue
     return extracted_dir
 
 
-def _extract_strings_from_rpyc(rpyc_path):
-    """Ren'Py 6/7/8 RPYC1 ve RPYC2 dosyalarındaki tüm zlib sıkıştırma seviyelerini açar."""
+def _extract_strings_from_rpyc(rpyc_path, stats=None):
+    """RPYC sıkıştırılmış pickle akışlarındaki metin opcode'larını güvenli okur."""
     found = []
+    if stats is None:
+        stats = {"rpyc_opcodes": 0, "rpyc_text_candidates": 0, "rpyc_accepted": 0}
     try:
         with open(rpyc_path, "rb") as f:
             raw = f.read()
-
         chunks = []
         if raw.startswith(b"RENPY RPC2"):
             pos = 10
@@ -155,71 +225,74 @@ def _extract_strings_from_rpyc(rpyc_path):
                 pos += 12
                 if slot == 0:
                     break
-                if start + length <= len(raw):
+                if start + length <= len(raw) and length > 0:
                     try:
                         chunks.append(zlib.decompress(raw[start:start + length]))
-                    except Exception:
-                        pass
-
+                    except zlib.error:
+                        continue
         if not chunks:
             for sig in (b"\x78\x9c", b"\x78\xda", b"\x78\x01", b"\x78\x5e"):
                 idx = 0
                 while idx < len(raw):
                     pos = raw.find(sig, idx)
-                    if pos == -1:
+                    if pos < 0:
                         break
                     try:
                         chunks.append(zlib.decompress(raw[pos:]))
-                    except Exception:
+                    except zlib.error:
                         pass
                     idx = pos + 2
 
+        text_opcodes = {
+            "UNICODE", "STRING", "BINSTRING", "SHORT_BINSTRING",
+            "BINUNICODE", "SHORT_BINUNICODE", "BINUNICODE8",
+        }
+        seen = set()
         for decompressed in chunks:
-            # Pickle SHORT_BINUNICODE (\x8c + 1-byte len) ve BINUNICODE (\x8d + 4-byte len) taraması
-            i = 0
-            n = len(decompressed)
-            while i < n:
-                op = decompressed[i]
-                if op == 0x8C and i + 2 <= n:  # SHORT_BINUNICODE
-                    slen = decompressed[i + 1]
-                    if i + 2 + slen <= n:
-                        s = decompressed[i + 2:i + 2 + slen].decode("utf-8", errors="ignore").strip()
-                        if _is_translatable_game_text(s):
-                            found.append(s)
-                        i += 2 + slen
+            try:
+                for opcode, argument, _position in pickletools.genops(decompressed):
+                    stats["rpyc_opcodes"] += 1
+                    if opcode.name not in text_opcodes:
                         continue
-                elif op == 0x8D and i + 5 <= n:  # BINUNICODE
-                    slen = struct.unpack("<I", decompressed[i + 1:i + 5])[0]
-                    if 0 < slen <= 2000 and i + 5 + slen <= n:
-                        s = decompressed[i + 5:i + 5 + slen].decode("utf-8", errors="ignore").strip()
-                        if _is_translatable_game_text(s):
-                            found.append(s)
-                        i += 5 + slen
+                    if isinstance(argument, bytes):
+                        try:
+                            candidate = argument.decode("utf-8")
+                        except UnicodeDecodeError:
+                            continue
+                    elif isinstance(argument, str):
+                        candidate = argument
+                    else:
                         continue
-                i += 1
-
-            # Yedek düz metin taraması
-            if not found:
-                for m in re.findall(rb'[\x20-\x7e]{4,300}', decompressed):
-                    s = m.decode("utf-8", errors="ignore").strip()
-                    if " " in s and _is_translatable_game_text(s):
-                        found.append(s)
-    except Exception:
+                    candidate = candidate.strip()
+                    if not candidate:
+                        continue
+                    stats["rpyc_text_candidates"] += 1
+                    if _is_clean_dialogue(candidate) and candidate not in seen:
+                        seen.add(candidate)
+                        found.append(candidate)
+                        stats["rpyc_accepted"] += 1
+            except (ValueError, TypeError, UnicodeError, pickletools.UnpickleableError):
+                continue
+    except (OSError, ValueError):
         pass
     return found
 
 
-def _collect_strings_from_rpy(rpy_path):
+def _collect_strings_from_rpy(rpy_path, stats=None):
     found = []
+    if stats is None:
+        stats = {"rpy_candidates": 0, "rpy_accepted": 0}
     try:
         with open(rpy_path, "r", encoding="utf-8", errors="ignore") as f:
             for line in f:
                 match = DIALOGUE_RE.match(line)
                 if match:
                     text = match.group(2)
-                    if _is_translatable_game_text(text):
+                    stats["rpy_candidates"] += 1
+                    if _is_clean_dialogue(text):
                         found.append(text)
-    except Exception:
+                        stats["rpy_accepted"] += 1
+    except OSError:
         pass
     return found
 
@@ -233,43 +306,57 @@ def _escape_renpy_str(s):
     )
 
 
-def process_renpy_game(renpy_dir, translator_fn):
-    # Android APK'larda klasör 'assets/x-game' ise dosyalar 'x-' ön eki kullanır
+def process_renpy_game(renpy_dir, translator_fn, progress_cb=None):
+    """Ren'Py scriptlerini filtreler, çevirir ve yama dosyasını üretir."""
     use_x_prefix = os.path.basename(renpy_dir).startswith("x-")
-
-    # 1. Varsa .rpa arşivlerini geçici olarak aç
     extracted_rpa_dir = _extract_rpa_archives(renpy_dir)
-
     all_strings = []
-    for root, _, files in os.walk(renpy_dir):
-        for f in files:
-            full_p = os.path.join(root, f)
-            rel_p = os.path.relpath(full_p, renpy_dir)
-            if _should_skip_rpy_path(rel_p):
-                continue
+    stats = {
+        "files_scanned": 0, "rpy_candidates": 0, "rpy_accepted": 0,
+        "rpyc_opcodes": 0, "rpyc_text_candidates": 0, "rpyc_accepted": 0,
+    }
 
-            clean_f = _strip_x_prefix(f.lower())
-            if clean_f.endswith(".rpy"):
-                all_strings.extend(_collect_strings_from_rpy(full_p))
-            elif clean_f.endswith(".rpyc"):
-                all_strings.extend(_extract_strings_from_rpyc(full_p))
+    source_roots = [renpy_dir]
+    if os.path.isdir(extracted_rpa_dir):
+        source_roots.append(extracted_rpa_dir)
+    for source_root in source_roots:
+        for root, dirs, files in os.walk(source_root):
+            dirs[:] = [
+                d for d in dirs
+                if not d.startswith("_") and d.lower() not in ("common", "renpy")
+            ]
+            for filename in files:
+                rel_path = os.path.relpath(os.path.join(root, filename), source_root)
+                if _should_skip_rpy_path(rel_path):
+                    continue
+                clean_name = _strip_x_prefix(filename.lower())
+                full_path = os.path.join(root, filename)
+                if clean_name.endswith(".rpy"):
+                    stats["files_scanned"] += 1
+                    all_strings.extend(_collect_strings_from_rpy(full_path, stats))
+                elif clean_name.endswith(".rpyc"):
+                    stats["files_scanned"] += 1
+                    all_strings.extend(_extract_strings_from_rpyc(full_path, stats))
 
-    # Geçici çıkartılan .rpa dosyalarını APK boyutunu şişirmemek için temizle
     if os.path.exists(extracted_rpa_dir):
         import shutil
         shutil.rmtree(extracted_rpa_dir, ignore_errors=True)
 
-    # Tekrarları temizle
     unique_strings = list(dict.fromkeys(all_strings))
+    stats["unique_accepted"] = len(unique_strings)
+    stats["total_candidates"] = stats["rpy_candidates"] + stats["rpyc_text_candidates"]
+    if progress_cb is not None:
+        try:
+            progress_cb(stats)
+        except Exception:
+            pass
 
-    # Hedef çeviri klasörünü Android x- kuralına uygun oluştur
     if use_x_prefix:
         tl_dir = os.path.join(renpy_dir, "x-tl", "x-turkish")
         init_filename = "x-00_auto_turkish.rpy"
     else:
         tl_dir = os.path.join(renpy_dir, "tl", "turkish")
         init_filename = "00_auto_turkish.rpy"
-
     os.makedirs(tl_dir, exist_ok=True)
     translated = translator_fn(unique_strings) if unique_strings else []
 
@@ -287,13 +374,14 @@ def process_renpy_game(renpy_dir, translator_fn):
             "translate turkish strings:\n"
         )
         written = 0
-        for orig, tr in zip(unique_strings, translated):
-            if orig and tr and orig.strip() != tr.strip():
-                o_esc = _escape_renpy_str(orig)
-                t_esc = _escape_renpy_str(tr)
-                f.write(f'    old "{o_esc}"\n    new "{t_esc}"\n\n')
+        for original, translated_text in zip(unique_strings, translated):
+            if original and translated_text and original.strip() != translated_text.strip():
+                f.write(
+                    f'    old "{_escape_renpy_str(original)}"\n'
+                    f'    new "{_escape_renpy_str(translated_text)}"\n\n'
+                )
                 written += 1
-
-        # En az 1 girdi olması için güvenli yedek
         if written == 0:
             f.write('    old "Start"\n    new "Başla"\n')
+    stats["written_translations"] = written
+    return stats
