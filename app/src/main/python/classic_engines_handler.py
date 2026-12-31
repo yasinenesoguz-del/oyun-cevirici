@@ -3,6 +3,8 @@ import re
 import zlib
 import struct
 
+from kirikiri_handler import process_kirikiri_archives
+
 RUBY_UI_WORDS = {
     "continue", "start", "new game", "load", "save", "options", "settings",
     "yes", "no", "ok", "cancel", "back", "next", "exit", "quit", "inventory",
@@ -85,9 +87,7 @@ def detect_and_process_classic_engines(work_dir, translator_fn):
                 ruby_data_files.append(full_p)
 
     if xp3_files:
-        for xp3 in xp3_files:
-            _process_xp3_archive(xp3, translator_fn)
-        return "Kirikiri2 (.xp3)"
+        return process_kirikiri_archives(sorted(xp3_files), translator_fn)
 
     if rgss_archives or ruby_data_files:
         for arc in rgss_archives:
