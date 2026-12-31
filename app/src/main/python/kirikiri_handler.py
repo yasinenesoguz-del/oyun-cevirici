@@ -301,7 +301,7 @@ def _build_xp3(entries):
         data_area.extend(payload)
 
         name_bytes = name.replace("\\", "/").encode("utf-16-le")
-        name_len = len(name.replace("\\", "/"))
+        name_len = len(name_bytes) // 2
         info = struct.pack("<IQQH", 0, len(content), len(payload), name_len) + name_bytes
         segment = struct.pack("<I", 1) + struct.pack("<IQQQ", method, offset, len(content), len(payload))
         checksum = struct.pack("<I", zlib.crc32(content) & 0xFFFFFFFF)
