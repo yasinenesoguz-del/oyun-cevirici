@@ -146,7 +146,7 @@ def _translate_html_file(file_path, translator_fn):
     raw_texts = []
 
     for element in soup.find_all(string=True):
-        if element.parent and element.parent.name in ["script", "style", "meta", "link", "title"]:
+        if element.parent and element.parent.name in ["script", "style", "meta", "link", "title", "code", "pre", "textarea", "noscript", "svg"]:
             continue
         txt = str(element).strip()
         if len(txt) > 1:
