@@ -14,7 +14,7 @@ def _safe_output_path(out_root, member_name):
     if not isinstance(member_name, str):
         return None
     normalized = member_name.replace("\\", "/")
-    if normalized.startswith("/") or (len(normalized) > 1 and normalized[1] == ":"):
+    if not normalized.strip("/") or normalized.startswith("/") or (len(normalized) > 1 and normalized[1] == ":"):
         return None
     parts = normalized.split("/")
     if any(part in ("..", ".") for part in parts):
