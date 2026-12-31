@@ -93,7 +93,7 @@ class RenPyFilterTests(unittest.TestCase):
             game_dir = os.path.join(root, "game")
             os.makedirs(os.path.join(game_dir, "chapter"))
             with open(os.path.join(game_dir, "chapter", "script.rpy"), "w", encoding="utf-8") as handle:
-                handle.write('label start:\\n    "This is a real dialogue line."\\n')
+                handle.write('label start:\n    "This is a real dialogue line."\n')
             captured = []
             def translator(lines, source_file=""):
                 captured.append(source_file)
