@@ -1,0 +1,4 @@
+renpy.tsv
+beta.pt
+*.partial
+__pycache__\/
