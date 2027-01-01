@@ -1,5 +1,6 @@
 import os
 import renpy_locales
+import renpy_compiled
 import renpy_fonts
 import re
 import zlib
@@ -350,8 +351,17 @@ def process_renpy_game(renpy_dir, translator_fn, progress_cb=None, activation="a
     locale = renpy_locales.collect(source_roots)
     if locale:
         try:
-            content = renpy_locales.render(locale, translator_fn, _escape_renpy_str, stats, progress_cb, activation)
-            content += renpy_fonts.replacement_script(renpy_dir, stats)
+            replacements = {}
+            content = renpy_locales.render(locale, translator_fn, _escape_renpy_str, stats,
+                                           progress_cb, activation, replacements)
+            fonts = renpy_fonts.replacement_script(renpy_dir, stats)
+            content += fonts
+            if replacements:
+                lang = locale[0]
+                count = renpy_compiled.patch_locale(renpy_dir, lang, replacements)
+                if count:
+                    stats["activation"] += f" · {count} derlenmiş dil dosyası güncellendi"
+                    content += fonts.replace("translate turkish python:", f"translate {lang} python:")
             destination = os.path.join(tl_dir, init_filename)
             with open(destination, "w", encoding="utf-8") as out:
                 out.write(content)
