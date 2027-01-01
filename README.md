@@ -28,3 +28,6 @@ python3 -m unittest discover -s app/src/test/python -p "test_*.py"
 ```
 
 Android Studio geliştirme için JDK 17 ve Android SDK 34 gerektirir.
+## GameT-1
+
+İngilizceden Türkçeye deneysel çeviri modelleri [Alpha](gamet1/README.md), [Beta](gamet1/beta/README.md) ve [Fast](gamet1/fast/README.md) klasörlerinde bulunur. Fast, Python üzerinden çalışır. Android uygulamasının mevcut motoru değişmedi.
