@@ -135,13 +135,15 @@ public final class LargeApkSigner {
 
             try (ZipFile apk = new ZipFile(signed)) {
                 for (Src src : entries) {
-                    if (!src.name.endsWith(".so") && !src.name.endsWith("00_auto_turkish.rpy")) continue;
+                    boolean script = src.name.endsWith("00_auto_turkish.rpy") ||
+                            (src.name.endsWith(".rpyc") && (src.name.contains("/x-tl/") || src.name.contains("/tl/")));
+                    if (!src.name.endsWith(".so") && !script) continue;
                     ZipEntry entry = apk.getEntry(src.name);
                     if (entry == null || entry.getSize() == 0 ||
                             (src.name.endsWith(".so") && (entry.getMethod() == ZipEntry.STORED) != src.stored)) {
                         throw new IOException("APK içerik veya sıkıştırma kontrolü başarısız: " + src.name);
                     }
-                    if (src.name.endsWith("00_auto_turkish.rpy")) {
+                    if (script) {
                         try (InputStream expected = src.opener.open();
                              InputStream actual = apk.getInputStream(entry)) {
                             if (!Arrays.equals(digestStream(expected), digestStream(actual))) {

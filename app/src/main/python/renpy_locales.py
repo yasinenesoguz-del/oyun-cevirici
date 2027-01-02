@@ -1,4 +1,5 @@
 """Read translation nodes as data. Never import or execute pickle globals."""
+import io
 import os
 import pickletools
 import re
@@ -17,9 +18,18 @@ class Node:
         self.state = ()
 
 
-def nodes(data):
+class LocatedText(str):
+    """Location of a Unicode literal or memo read, only while patching RPC2."""
+    def __new__(cls, text, start, end):
+        obj = super().__new__(cls, text)
+        obj.start, obj.end = start, end
+        return obj
+
+
+def nodes(data, locate=False):
     stack, marks, memo, objects = [], [], {}, []
-    for count, (op, value, _) in enumerate(pickletools.genops(data)):
+    stream = io.BytesIO(data)
+    for count, (op, value, offset) in enumerate(pickletools.genops(stream)):
         if count > 2000000 or len(objects) > 100000:
             raise ValueError("RPYC işlem sınırı")
         name = op.name
@@ -30,7 +40,11 @@ def nodes(data):
         if name in ("BINUNICODE", "SHORT_BINUNICODE", "BINUNICODE8", "UNICODE",
                     "BININT", "BININT1", "BININT2", "LONG1", "LONG4", "BINFLOAT",
                     "BINBYTES", "SHORT_BINBYTES", "NONE", "GLOBAL"):
+            if locate and name == "BINUNICODE":
+                value = LocatedText(value, offset, stream.tell())
             stack.append(value)
+        elif name == "POP":
+            stack.pop()
         elif name in ("NEWTRUE", "NEWFALSE"):
             stack.append(name == "NEWTRUE")
         elif name == "STACK_GLOBAL":
@@ -39,7 +53,10 @@ def nodes(data):
         elif name in ("BINPUT", "LONG_BINPUT", "MEMOIZE"):
             memo[len(memo) if value is None else value] = stack[-1]
         elif name in ("BINGET", "LONG_BINGET"):
-            stack.append(memo[value])
+            item = memo[value]
+            if locate and isinstance(item, LocatedText):
+                item = LocatedText(item, offset, stream.tell())
+            stack.append(item)
         elif name == "MARK":
             marks.append(len(stack))
         elif name in ("EMPTY_DICT", "EMPTY_LIST", "EMPTY_TUPLE"):
@@ -181,7 +198,7 @@ def collect(roots):
     return None
 
 
-def render(locale, translate, escape, stats, progress, mode="auto"):
+def render(locale, translate, escape, stats, progress, mode="auto", replacements=None):
     lang, blocks, labels, origins = locale
     sources = [s for s in origins if s.strip()]
     stats.update(files_scanned=len(set(origins.values())), unique_accepted=len(sources),
@@ -212,6 +229,10 @@ def render(locale, translate, escape, stats, progress, mode="auto"):
     if mode not in ("auto", "separate", "redirect"):
         raise ValueError("Geçersiz Ren’Py dil seçimi.")
     redirect = mode == "redirect" or (mode == "auto" and "English" in labels.values())
+    language_label = "Turkce" if stats.get("plain_turkish") else "Türkçe"
+    if mode != "separate" and replacements is not None:
+        replacements.update((src, dst) for src, dst in targets.items() if changed(src))
+        replacements["English"] = language_label
     stats["activation"] = "English → Türkçe" if redirect else "Bağımsız Türkçe"
     output = ["init 999 python:", "    config.language = 'turkish'"]
     if redirect:
@@ -232,7 +253,7 @@ def render(locale, translate, escape, stats, progress, mode="auto"):
         output.append("")
     strings = []
     for old, new in labels.items():
-        target = ("Türkçe" if redirect else "English") if new == "English" else targets[new]
+        target = (language_label if redirect else "English") if new == "English" else targets[new]
         if target and target != old and (changed(new) or new == "English"):
             strings.extend([f'    old "{escape(old)}"', f'    new "{escape(target)}"', ""])
     if strings:
@@ -273,12 +294,12 @@ def base_texts(path, names):
     return found
 
 
-def validate(script, blocks):
+def validate(script, blocks, language="turkish"):
     headers = re.findall(r"^translate turkish (\w+):$", script, re.M)
     actual = [key for key in headers if key not in ("strings", "python")]
     if actual != list(blocks) or len(set(actual)) != len(actual):
         raise ValueError("Ren’Py diyalog kimlikleri doğrulanamadı.")
-    if "config.language = 'turkish'" not in script:
+    if not script.startswith(f"init 999 python:\n    config.language = '{language}'\n"):
         raise ValueError("Türkçe başlangıç dili eksik.")
     for key, body in re.findall(r"^translate turkish (\w+):\n((?:    .*\n)+)", script, re.M):
         if key not in blocks:

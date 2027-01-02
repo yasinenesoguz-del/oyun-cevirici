@@ -365,7 +365,7 @@ class MainActivity : AppCompatActivity() {
                 selectedOfflineModelName = modelName
                 getSharedPreferences("red_game_prefs", Context.MODE_PRIVATE)
                     .edit().putString("selected_offline_model", modelName).apply()
-                appendLog("[MODEL] Töz-Çevir-1 uygulama içine gömülü model olarak hazırlandı.")
+                appendLog("[MODEL] Töz hazır. Ren’Py oyunlarında doğrulanmış ifadeleri GameT, diğer metinleri Töz çevirir.")
             }
         } catch (e: Exception) {
             targetDir.deleteRecursively()
