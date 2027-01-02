@@ -1529,7 +1529,7 @@ def _translate_online_batch_resilient(batch_items, source_lang='en', target_lang
     return results
 
 
-def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google", model_manager=None, source_files=None, metrics=None, game="", character_names=()):
+def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google", model_manager=None, source_files=None, metrics=None, game="", character_names=(), gamet=None):
     if not lines:
         return []
     input_lines = list(lines)
@@ -1609,6 +1609,10 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
         protector.structured = bool(source_files)
         unique_lines = list(dict.fromkeys(lines))
         engine_scope = model_name if mode == "offline" and model_name else provider
+        hybrid = (mode == "offline" and gamet is not None
+                  and source_lang == "en" and target_lang == "tr")
+        if hybrid:
+            engine_scope = f"{engine_scope}+gamet-v1"
         cache_scope = f"{mode}:{engine_scope}:source={source_lang}:target={target_lang}"
         enforceable_glossary = [
             item for item in glossary_terms if item.get("category") in ("name", "fixed")
@@ -1682,7 +1686,11 @@ def translate_text_list(lines, mode="online", models_dir="/sdcard/OyunCevirici/m
 
                 for offset in range(0, len(masked_items), chunk_size):
                     chunk = masked_items[offset:offset + chunk_size]
-                    raw_list = manager.translate_lines([masked for _, masked in chunk])
+                    prediction = None
+                    if hybrid and len(chunk) == 1 and chunk[0][0] == chunk[0][1]:
+                        prediction = gamet.try_translate(chunk[0][0])
+                    raw_list = ([prediction] if prediction else
+                                manager.translate_lines([masked for _, masked in chunk]))
                     if len(raw_list) != len(chunk):
                         raise RuntimeError(
                             f"Çevrimdışı model {len(chunk)} girdi için {len(raw_list)} çıktı üretti."
@@ -1884,6 +1892,7 @@ def _safe_extract_apk(apk_path, work_dir, log_cb=None):
 
 def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/data/local/tmp/ceviri_work", models_dir="/sdcard/OyunCevirici/models", log_cb=None, model_name=None, source_lang="en", target_lang="tr", provider="google", activation="auto"):
     model_manager = None
+    gamet = None
     try:
         if mode == "offline" and (source_lang != "en" or target_lang != "tr"):
             raise ValueError("Seçilen çevrimdışı ONNX modelinin doğrulanmış dil çifti İngilizce → Türkçe. Diğer dil çiftleri için çevrimiçi motor seçin veya o dil çiftine ait bir model yükleyin.")
@@ -1949,6 +1958,7 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
 
         origins, metrics, characters = {}, {}, set()
         summary_details = []
+        verified_compiled = {}
         if model_manager is not None and model_manager.encoder_path:
             summary_details.append("ONNX örnek testi geçti")
 
@@ -1963,7 +1973,7 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
                 target_lang=target_lang,
                 provider=provider,
                 model_manager=model_manager, source_files=origins, metrics=metrics,
-                game=os.path.basename(apk_path), character_names=characters,
+                game=os.path.basename(apk_path), character_names=characters, gamet=gamet,
             )
             if not isinstance(translated, (list, tuple)) or len(translated) != len(lines):
                 raise RuntimeError(
@@ -2002,10 +2012,18 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
                     )
                 )
 
+            if model_manager is not None and model_manager._toz_config is not None:
+                from gamet_mobile import GameT
+                gamet = GameT()
             renpy_stats = process_renpy_game(
                 renpy_dir, translator_fn, progress_cb=report_renpy_filter_stats, activation=activation
             )
+            if gamet is not None:
+                summary_details.append(f"GameT: {gamet.hits} doğrulanmış çeviri")
+                if gamet.disabled:
+                    summary_details.append("GameT çalıştırılamadı, Töz ile devam edildi")
             if renpy_stats:
+                verified_compiled = renpy_stats.get("verified_compiled", {})
                 fonts = renpy_stats.get("font_coverage", {})
                 alphabet = "sade harfler" if renpy_stats.get("plain_turkish") else "Türkçe harfler"
                 summary_details.append(f"Oyun yazı tipleri korundu ({len(fonts)} tarandı, {alphabet}).")
@@ -2082,7 +2100,7 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             if engine_root else ""
         )
         integrity = audit_tree_changes(
-            work_dir, original_manifest, engine, relative_engine_root
+            work_dir, original_manifest, engine, relative_engine_root, verified_compiled
         )
         if not integrity["changed"] and not integrity["added"]:
             raise ValueError(
@@ -2122,6 +2140,8 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
         shutil.rmtree(work_dir, ignore_errors=True)
         raise RuntimeError(diagnose_exception(e))
     finally:
+        if gamet is not None:
+            gamet.close()
         if model_manager is not None:
             model_manager.close()
 

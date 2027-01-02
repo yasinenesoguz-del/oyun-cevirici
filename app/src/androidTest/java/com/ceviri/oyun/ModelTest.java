@@ -9,6 +9,19 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class ModelTest {
+    @Test public void bundledGameTInference() {
+        Context ctx = InstrumentationRegistry.getInstrumentation().getTargetContext();
+        if (!Python.isStarted()) Python.start(new AndroidPlatform(ctx));
+        com.chaquo.python.PyObject model = Python.getInstance().getModule("gamet_mobile").callAttr("GameT");
+        try {
+            assertEquals("Boş yuva", model.callAttr("try_translate", "Empty slot").toString());
+            assertNull(model.callAttr("try_translate", "Hello [hero]"));
+            assertEquals(1, model.get("hits").toInt());
+        } finally {
+            model.callAttr("close");
+        }
+    }
+
     @Test public void actualTozInference() throws Exception {
         Context ctx = InstrumentationRegistry.getInstrumentation().getTargetContext();
         if (!Python.isStarted()) Python.start(new AndroidPlatform(ctx));

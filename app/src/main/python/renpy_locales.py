@@ -230,7 +230,7 @@ def render(locale, translate, escape, stats, progress, mode="auto", replacements
         raise ValueError("Geçersiz Ren’Py dil seçimi.")
     redirect = mode == "redirect" or (mode == "auto" and "English" in labels.values())
     language_label = "Turkce" if stats.get("plain_turkish") else "Türkçe"
-    if redirect and replacements is not None:
+    if mode != "separate" and replacements is not None:
         replacements.update((src, dst) for src, dst in targets.items() if changed(src))
         replacements["English"] = language_label
     stats["activation"] = "English → Türkçe" if redirect else "Bağımsız Türkçe"
@@ -294,12 +294,12 @@ def base_texts(path, names):
     return found
 
 
-def validate(script, blocks):
+def validate(script, blocks, language="turkish"):
     headers = re.findall(r"^translate turkish (\w+):$", script, re.M)
     actual = [key for key in headers if key not in ("strings", "python")]
     if actual != list(blocks) or len(set(actual)) != len(actual):
         raise ValueError("Ren’Py diyalog kimlikleri doğrulanamadı.")
-    if "config.language = 'turkish'" not in script:
+    if not script.startswith(f"init 999 python:\n    config.language = '{language}'\n"):
         raise ValueError("Türkçe başlangıç dili eksik.")
     for key, body in re.findall(r"^translate turkish (\w+):\n((?:    .*\n)+)", script, re.M):
         if key not in blocks:

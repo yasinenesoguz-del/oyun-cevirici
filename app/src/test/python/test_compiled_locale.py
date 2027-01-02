@@ -2,6 +2,11 @@ import struct
 import tempfile
 import unittest
 import zlib
+import zipfile
+from unittest.mock import patch
+
+import engine_bridge as bridge
+from translation_safety import snapshot_tree, audit_tree_changes
 from pathlib import Path
 
 import renpy_handler
@@ -37,6 +42,44 @@ class CompiledLocaleTests(unittest.TestCase):
                              ["Uyanıyorsun.", "Hello there."])
             self.assertEqual(objects[-1].fields["old"], "開始")
             self.assertEqual(objects[-1].fields["new"], "Başla")
+
+    def test_auto_compiled_apk_reaches_signing(self):
+        folder = self.root.parent
+        source = folder / "test.apk"
+        with zipfile.ZipFile(source, "w") as archive:
+            archive.writestr("AndroidManifest.xml", b"manifest")
+            archive.write(self.path, "assets/x-game/x-tl/x-en_us/x-script.rpyc")
+        with patch.object(bridge.OfflineModelManager, "load_active_model",
+                          lambda obj, name: setattr(obj, "encoder_path", "enc")), patch.object(
+                bridge.OfflineModelManager, "translate_lines",
+                lambda obj, lines: ["Uyanıyorsun." if x == "You wake up." else "Merhaba." for x in lines]):
+            summary = bridge.start_apk_translation(
+                str(source), str(folder / "out.apk"), mode="offline",
+                work_dir=str(folder / "work"), models_dir=str(folder / "models"))
+        self.assertIn("Senaryo: 2/2", summary)
+        self.assertIn("1 derlenmiş dil dosyası", summary)
+        self.assertTrue((folder / "out.apk.stored.txt").exists())
+        root = folder / "work/assets/x-game/x-tl"
+        self.assertNotEqual((root / "x-en_us/x-script.rpyc").read_bytes(), self.raw)
+        config = (root / "x-turkish/x-00_auto_turkish.rpy").read_text()
+        self.assertIn("config.language = 'en_us'", config)
+        self.assertNotIn("GameTranslateLanguage", config)
+
+    def test_only_exact_verified_existing_files_pass(self):
+        folder = self.root.parent
+        baseline = snapshot_tree(folder)
+        verified = self.apply("auto")["verified_compiled"]
+        args = (folder, baseline, "Ren'Py", "x-game")
+        self.assertEqual(len(audit_tree_changes(*args, verified)["changed"]), 1)
+        with self.assertRaises(ValueError):
+            audit_tree_changes(*args)
+        with self.assertRaises(ValueError):
+            audit_tree_changes(*args, {"x-script.rpyc": next(iter(verified.values()))})
+        with self.assertRaises(ValueError):
+            audit_tree_changes(folder, {}, "Ren'Py", "x-game", verified)
+        self.path.write_bytes(self.path.read_bytes() + b"tampered")
+        with self.assertRaises(ValueError):
+            audit_tree_changes(*args, verified)
 
     def test_separate_preserves_original(self):
         self.apply("separate")

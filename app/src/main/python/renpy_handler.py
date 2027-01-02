@@ -366,16 +366,27 @@ def process_renpy_game(renpy_dir, translator_fn, progress_cb=None, activation="a
             replacements = {}
             content = renpy_locales.render(locale, translate_for_game, _escape_renpy_str, stats,
                                            progress_cb, activation, replacements)
+            language = "turkish"
             if replacements:
                 lang = locale[0]
-                count = renpy_compiled.patch_locale(renpy_dir, lang, replacements)
-                if count:
-                    stats["activation"] += f" · {count} derlenmiş dil dosyası güncellendi"
+                verified = renpy_compiled.patch_locale(renpy_dir, lang, replacements)
+                stats["verified_compiled"] = verified
+                if verified:
+                    # Use the game's own language action only if all changed lines
+                    # are covered. Otherwise keep the standalone Turkish fallback.
+                    required = {path.replace(os.sep, "/") for src, path in locale[3].items()
+                                if src in replacements}
+                    if required.issubset(verified):
+                        language = lang
+                        body = content[content.index("translate turkish "):]
+                        content = f"init 999 python:\n    config.language = '{lang}'\n\n" + body
+                        stats["activation"] = f"{lang} → Türkçe"
+                    stats["activation"] += f" · {len(verified)} derlenmiş dil dosyası güncellendi"
             destination = os.path.join(tl_dir, init_filename)
             with open(destination, "w", encoding="utf-8") as out:
                 out.write(content)
             with open(destination, encoding="utf-8") as saved:
-                renpy_locales.validate(saved.read(), locale[1])
+                renpy_locales.validate(saved.read(), locale[1], language)
             return stats
         finally:
             if os.path.isdir(extracted_rpa_dir):

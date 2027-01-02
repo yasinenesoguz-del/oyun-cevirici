@@ -57,6 +57,7 @@ android {
 chaquopy {
     defaultConfig {
         version = "3.11"
+        extractPackages("gamet_mobile")
         pip {
             install("deep-translator")
             install("beautifulsoup4")

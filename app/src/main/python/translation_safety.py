@@ -57,7 +57,7 @@ def _allowed_change(path, engine, engine_root):
     return False
 
 
-def audit_tree_changes(root, baseline, engine, engine_root=""):
+def audit_tree_changes(root, baseline, engine, engine_root="", verified_compiled=None):
     current = snapshot_tree(root)
     deleted = sorted(set(baseline) - set(current))
     if deleted:
@@ -67,7 +67,19 @@ def audit_tree_changes(root, baseline, engine, engine_root=""):
         if baseline[path]["sha256"] != current[path]["sha256"]
     )
     added = sorted(set(current) - set(baseline))
-    unexpected = [p for p in changed + added if not _allowed_change(p, engine, engine_root)]
+    approved = set()
+    if engine == "Ren'Py" and engine_root and verified_compiled:
+        from renpy_locales import LOCALES
+        for rel, hashes in verified_compiled.items():
+            path = engine_root.rstrip("/") + "/" + rel
+            parts = [part.lower().removeprefix("x-") for part in rel.split("/")]
+            if (len(parts) < 3 or parts[0] != "tl" or parts[1].replace("-", "_") not in LOCALES
+                    or not rel.endswith(".rpyc") or path not in baseline or path not in current
+                    or hashes != (baseline[path]["sha256"], current[path]["sha256"])):
+                raise ValueError("Derlenmiş çeviri dosyası doğrulanamadı: " + path)
+            approved.add(path)
+    unexpected = [p for p in changed + added
+                  if p not in approved and not _allowed_change(p, engine, engine_root)]
     if unexpected:
         raise ValueError(
             "Oyun kodu veya çevrilmemesi gereken kaynak dosya değişti; güvenlik nedeniyle paketleme durduruldu: "

@@ -1,4 +1,5 @@
 """Patch the active English translation in loose, protocol-2 Ren'Py RPC2 files."""
+import hashlib
 import os
 import struct
 import zlib
@@ -87,19 +88,21 @@ def rewrite(raw, lang, replacements):
 
 
 def patch_locale(root, lang, replacements):
-    count = 0
+    verified = {}
     for path in Path(root).rglob('*.rpyc'):
         parts = path.relative_to(root).parts
         if len(parts) < 3 or [p.lower().removeprefix('x-') for p in parts[:2]] != ['tl', lang]:
             continue
         if path.with_suffix('.rpy').exists() or path.stat().st_size > LIMIT:
             continue
-        data = rewrite(path.read_bytes(), lang, replacements)
+        original = path.read_bytes()
+        data = rewrite(original, lang, replacements)
         if data is None:
             continue
         temp = path.with_suffix('.rpyc.tmp')
         with temp.open('xb') as f:
             f.write(data)
         os.replace(temp, path)
-        count += 1
-    return count
+        verified[path.relative_to(root).as_posix()] = (
+            hashlib.sha256(original).hexdigest(), hashlib.sha256(data).hexdigest())
+    return verified
