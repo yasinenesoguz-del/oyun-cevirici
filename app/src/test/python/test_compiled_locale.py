@@ -46,3 +46,44 @@ class CompiledLocaleTests(unittest.TestCase):
         self.path.with_suffix(".rpy").write_text("# source file")
         self.apply("redirect")
         self.assertEqual(self.raw, self.path.read_bytes())
+
+    def test_font_fallback_keeps_game_font_and_outputs_plain_text(self):
+        font = self.root / "x-pixel.ttf"
+        font.write_bytes(b"unknown font format")
+        stats = self.apply("redirect")
+        self.assertTrue(stats["plain_turkish"])
+        script = (self.root / "x-tl/x-turkish/x-00_auto_turkish.rpy").read_text()
+        self.assertIn('a "Uyaniyorsun."', script)
+        self.assertIn('new "Basla"', script)
+        self.assertNotIn("font_replacement_map", script)
+        self.assertEqual(font.read_bytes(), b"unknown font format")
+        raw = self.path.read_bytes()
+        for off in (10, 22):
+            _, start, size = struct.unpack_from("<III", raw, off)
+            objects = renpy_locales.nodes(zlib.decompress(raw[start:start+size]))
+            self.assertEqual([o.fields["what"] for o in objects if "what" in o.fields],
+                             ["Uyaniyorsun.", "Hello there."])
+            self.assertEqual(objects[-1].fields["new"], "Basla")
+
+
+class FontCompatibilityTests(unittest.TestCase):
+    def test_protected_fields(self):
+        import renpy_fonts
+        text = "ÇçĞğİıÖöŞşÜü ÂâÎîÛû [kişi[öğe]] {font=Üç.ttf}Çığ{/font} %(ürün)s"
+        expected = "CcGgIiOoSsUu AaIiUu [kişi[öğe]] {font=Üç.ttf}Cig{/font} %(ürün)s"
+        self.assertEqual(renpy_fonts.plain_text(text), expected)
+
+    def test_legacy_script_fallback_and_no_cache_mutation(self):
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as root:
+            script = Path(root) / "script.rpy"
+            script.write_text('label start:\n    "This is a real dialogue line."\n')
+            (Path(root) / "menu.ttf").touch()
+            translations = ["Işığı aç."]
+            for absent, expected in (("", "Işığı aç."), ("ı", "Isigi ac.")):
+                with patch("renpy_fonts.missing", return_value=absent):
+                    renpy_handler.process_renpy_game(root, lambda lines: translations)
+                output = (Path(root) / "tl/turkish/00_auto_turkish.rpy").read_text()
+                self.assertIn(f'new "{expected}"', output)
+                self.assertEqual(translations, ["Işığı aç."])
+                self.assertNotIn("font_replacement_map", output)

@@ -39,7 +39,7 @@ def _should_skip_rpy_path(rel_path):
     """Dahili Ren'Py ve üretilmiş sistem yollarını çeviri havuzundan çıkarır."""
     normalized = rel_path.replace("\\", "/").strip("/")
     parts = [_strip_x_prefix(p.lower()) for p in normalized.split("/") if p]
-    if not parts:
+    if not parts or parts[-1] in ("00_auto_turkish.rpy", "00_auto_turkish.rpyc"):
         return True
     if any(part in ("common", "renpy") or part.startswith("_") for part in parts):
         return True
@@ -348,20 +348,29 @@ def process_renpy_game(renpy_dir, translator_fn, progress_cb=None, activation="a
                     base[path] = renpy_locales.base_texts(path, names)
                 except (ValueError, KeyError, TypeError, IndexError, AttributeError, zlib.error, struct.error):
                     continue  # retain legacy opcode reader for other layouts
+    plain = renpy_fonts.needs_plain_text(renpy_dir, stats)
+
+    def translate_for_game(lines):
+        # Apply the fallback after the translator has stored the original translation.
+        outputs = translator_fn(lines)
+        if not isinstance(outputs, (list, tuple)) or len(outputs) != len(lines):
+            raise ValueError("Ren'Py çeviri motoru metin sayısıyla eşleşmeyen sonuç döndürdü.")
+        if not plain:
+            return outputs
+        return [renpy_fonts.plain_text(dst) if dst and dst != src else dst
+                for src, dst in zip(lines, outputs)]
+
     locale = renpy_locales.collect(source_roots)
     if locale:
         try:
             replacements = {}
-            content = renpy_locales.render(locale, translator_fn, _escape_renpy_str, stats,
+            content = renpy_locales.render(locale, translate_for_game, _escape_renpy_str, stats,
                                            progress_cb, activation, replacements)
-            fonts = renpy_fonts.replacement_script(renpy_dir, stats)
-            content += fonts
             if replacements:
                 lang = locale[0]
                 count = renpy_compiled.patch_locale(renpy_dir, lang, replacements)
                 if count:
                     stats["activation"] += f" · {count} derlenmiş dil dosyası güncellendi"
-                    content += fonts.replace("translate turkish python:", f"translate {lang} python:")
             destination = os.path.join(tl_dir, init_filename)
             with open(destination, "w", encoding="utf-8") as out:
                 out.write(content)
@@ -413,9 +422,7 @@ def process_renpy_game(renpy_dir, translator_fn, progress_cb=None, activation="a
         except Exception:
             pass
 
-    translated = translator_fn(unique_strings) if unique_strings else []
-    if not isinstance(translated, (list, tuple)) or len(translated) != len(unique_strings):
-        raise ValueError("Ren'Py çeviri motoru metin sayısıyla eşleşmeyen sonuç döndürdü.")
+    translated = translate_for_game(unique_strings) if unique_strings else []
 
     init_file = os.path.join(tl_dir, init_filename)
     with open(init_file, "w", encoding="utf-8") as f:
@@ -438,9 +445,6 @@ def process_renpy_game(renpy_dir, translator_fn, progress_cb=None, activation="a
                     f'    new "{_escape_renpy_str(translated_text)}"\n\n'
                 )
                 written += 1
-    if written:
-        with open(init_file, "a", encoding="utf-8") as out:
-            out.write(renpy_fonts.replacement_script(renpy_dir, stats))
     stats["written_translations"] = written
     if written == 0:
         try:

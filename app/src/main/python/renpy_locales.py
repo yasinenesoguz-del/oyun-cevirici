@@ -229,9 +229,10 @@ def render(locale, translate, escape, stats, progress, mode="auto", replacements
     if mode not in ("auto", "separate", "redirect"):
         raise ValueError("Geçersiz Ren’Py dil seçimi.")
     redirect = mode == "redirect" or (mode == "auto" and "English" in labels.values())
+    language_label = "Turkce" if stats.get("plain_turkish") else "Türkçe"
     if redirect and replacements is not None:
         replacements.update((src, dst) for src, dst in targets.items() if changed(src))
-        replacements["English"] = "Türkçe"
+        replacements["English"] = language_label
     stats["activation"] = "English → Türkçe" if redirect else "Bağımsız Türkçe"
     output = ["init 999 python:", "    config.language = 'turkish'"]
     if redirect:
@@ -252,7 +253,7 @@ def render(locale, translate, escape, stats, progress, mode="auto", replacements
         output.append("")
     strings = []
     for old, new in labels.items():
-        target = ("Türkçe" if redirect else "English") if new == "English" else targets[new]
+        target = (language_label if redirect else "English") if new == "English" else targets[new]
         if target and target != old and (changed(new) or new == "English"):
             strings.extend([f'    old "{escape(old)}"', f'    new "{escape(target)}"', ""])
     if strings:

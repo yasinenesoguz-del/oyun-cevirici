@@ -62,32 +62,27 @@ def missing(path):
     return None
 
 
-def replacement_script(root, stats):
-    prefix = "x-" if os.path.basename(root).startswith("x-") else ""
-    common = os.path.join(os.path.dirname(root), prefix+"renpy", prefix+"common",
-                          prefix+"DejaVuSans.ttf")
+def needs_plain_text(root, stats):
+    """Use one consistent alphabet across screens without changing the game's fonts."""
     reports = {}
     for folder, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d not in ("tl", "x-tl", "_rpa_extracted_temp")]
+        dirs[:] = [d for d in dirs if d not in ("_rpa_extracted_temp", "cache", "x-cache")]
         for item in sorted(files):
-            if not item.lower().endswith((".otf", ".ttf")):
-                continue
-            path = os.path.join(folder, item)
-            name = "/".join(x.removeprefix(prefix) for x in os.path.relpath(path, root).split(os.sep))
-            if re.fullmatch(r"[\w./ -]+", name):
-                reports[name] = missing(path)
+            if item.lower().endswith((".otf", ".ttf", ".ttc", ".woff", ".woff2")):
+                path = os.path.join(folder, item)
+                reports[os.path.relpath(path, root)] = missing(path)
     stats["font_coverage"] = reports
-    stats["font_replacements"] = 0
-    fallback = "DejaVuSans.ttf" if missing(common) == "" else next(
-        (font for font, absent in reports.items() if absent == ""), None)
-    if not fallback:
-        return ""
-    lines = []
-    for font, absent in sorted(reports.items()):
-        if not absent or len(absent) == len(REQUIRED):
-            continue  # preserve unknown/symbol fonts
-        stats["font_replacements"] += 1
-        for bold in (True, False):
-            for italic in (True, False):
-                lines.append(f"    config.font_replacement_map[{(font,bold,italic)!r}] = {(fallback,bold,italic)!r}")
-    return "\ntranslate turkish python:\n" + "\n".join(lines) + "\n" if lines else ""
+    stats["plain_turkish"] = any(absent != "" for absent in reports.values())
+    return stats["plain_turkish"]
+
+
+_PLAIN = str.maketrans(REQUIRED + "ÂâÎîÛû", "CcGgIiOoSsUuAaIiUu")
+# Keep interpolation, formatting tags, resource names in tags and printf keys intact.
+_PROTECTED = re.compile(r"(%\([^)]+\)|\{[^}]*\}|<[^>]*>|\[(?:[^\[\]]|\[[^\]]*\])*\])")
+
+
+def plain_text(text):
+    parts = _PROTECTED.split(text)
+    for i in range(0, len(parts), 2):
+        parts[i] = parts[i].translate(_PLAIN)
+    return "".join(parts)

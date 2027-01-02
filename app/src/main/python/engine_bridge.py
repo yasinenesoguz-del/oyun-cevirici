@@ -2007,7 +2007,8 @@ def start_apk_translation(apk_path, output_apk_path, mode="online", work_dir="/d
             )
             if renpy_stats:
                 fonts = renpy_stats.get("font_coverage", {})
-                summary_details.append(f"Yazı tipi: {len(fonts)} tarandı, {renpy_stats.get('font_replacements', 0)} yedek")
+                alphabet = "sade harfler" if renpy_stats.get("plain_turkish") else "Türkçe harfler"
+                summary_details.append(f"Oyun yazı tipleri korundu ({len(fonts)} tarandı, {alphabet}).")
                 if renpy_stats.get("activation"):
                     summary_details.append(renpy_stats["activation"])
                 pending = renpy_stats.get("unchanged_ids", [])
